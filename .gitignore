@@ -1,0 +1,7 @@
+.blood/
+build/
+models/
+# Downloaded by scripts/fetch-deps.sh (48 MB, and its install name is rewritten per checkout).
+engine/vendor/audiocpp/lib/
+voce-output.wav
+.DS_Store

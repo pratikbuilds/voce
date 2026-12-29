@@ -1,0 +1,13 @@
+namespace app.agents
+
+test "binary keeps a full path and completes a relative one" {
+    assert binary("/Applications/Voce.app/Contents/MacOS/voce", "/tmp") == "/Applications/Voce.app/Contents/MacOS/voce"
+    assert binary("./build/voce", "/Users/me/voce") == "/Users/me/voce/build/voce"
+    assert binary("build/voce", "/Users/me/voce") == "/Users/me/voce/build/voce"
+}
+
+test "the commands quote the path, so a folder with a space in it works" {
+    assert claude_command("/My Apps/voce") == "claude mcp add --scope user voce -- \"/My Apps/voce\" mcp"
+    assert json_config("/a/voce").contains("\"command\": \"/a/voce\"")
+    assert skill_command("/a/skills/voce") == "mkdir -p ~/.claude/skills && cp -R \"/a/skills/voce\" ~/.claude/skills/"
+}

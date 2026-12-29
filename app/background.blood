@@ -1,0 +1,71 @@
+/// Running another program without waiting for it.
+///
+/// `update` runs on the window's own thread, so the window freezes for as
+/// long as `update` takes. Anything slow (speaking, downloading, playing) is
+/// therefore handed to another program, and the window asks now and then how
+/// it is getting on. Each job has a name and three small files in the
+/// temporary folder:
+///   voce-NAME.log     what the program has printed
+///   voce-NAME.pid     its process number, so it and nothing else can be stopped
+///   voce-NAME.status  its exit code, written when it ends
+namespace app.background
+
+priv fn base(name: str) -> str needs { std.sys.Env } {
+    app.support.temp("voce-$name")
+}
+
+/// Starts the program `argv` as job `name` and returns at once. A job of that
+/// name that is still running is stopped first. False if it could not start.
+pub fn start(name: str, argv: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    stop(name)
+    let at = base(name)
+    let _: Option<()> = try std.sys.Fs.remove("$at.status")
+    // In this shell script "$$0" is `at` and "$$@" is the program with its arguments.
+    //   "$$@" ... &        starts the program and carries on
+    //   p=$$!              is the process number it was given
+    //   wait $$p; c=$$?    waits for it to end and keeps its exit code
+    // The code is written down only if the pid file still names this program:
+    // a job that was stopped and replaced must not report for its replacement.
+    // The outer brackets and the last "&" let the shell itself return at once.
+    let script = "( \"$$@\" > \"$$0.log\" 2>&1 & p=$$!; echo $$p > \"$$0.pid\"; wait $$p; c=$$?; if [ \"$$(cat \"$$0.pid\" 2>/dev/null)\" = \"$$p\" ]; then echo $$c > \"$$0.status\"; unlink \"$$0.pid\"; fi ) > /dev/null 2>&1 &"
+    let command: Vec<str> = ["/bin/sh", "-c", script, at]
+    for part in argv { command.push(part.clone()) }
+    app.run_tool(command).is_some()
+}
+
+@derive(Copy, Eq)
+pub enum Progress {
+    Working
+    Done
+    /// The program ended with an error. `said` has what it printed last.
+    Failed
+}
+
+/// How job `name` is getting on.
+pub fn poll(name: str) -> Progress needs { std.sys.Fs, std.sys.Env } {
+    let status: Option<str> = try std.sys.Fs.read_text("${base(name)}.status")
+    let .Some(code) = status else { return .Working }
+    if code.trim() == "0" { .Done } else { .Failed }
+}
+
+/// The last thing job `name` printed, which is its progress or its error.
+pub fn said(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let output: Option<str> = try std.sys.Fs.read_text("${base(name)}.log")
+    last_line(output ?? "")
+}
+
+/// Stops job `name` if it is running, along with any programs it started itself.
+pub fn stop(name: str) needs { std.sys.Process, std.sys.Env } {
+    // No pid file means nothing is running. `pkill -P` stops a program's children.
+    let script = "p=$$(cat \"$$0.pid\" 2>/dev/null) || exit 0; unlink \"$$0.pid\"; pkill -P $$p; kill $$p"
+    let _ = app.run_tool(["/bin/sh", "-c", script, base(name)])
+}
+
+/// The last line of `text` that is not blank.
+pub fn last_line(text: str) -> str {
+    let found = ""
+    for line in text.split("\n") {
+        if !line.trim().is_empty() { found = line.trim() }
+    }
+    found
+}

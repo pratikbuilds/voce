@@ -1,0 +1,17 @@
+/// `engine`: the only package that talks to C.
+/// `shim.c` wraps the audio.cpp library in a few flat functions, and `engine.blood`
+/// declares them to Blood as an `extern service`.
+Package {
+    name: "engine"
+    caps: []
+    ffi: Ffi {
+        symbols: ["ts_*"]
+        macos: Link {
+            c_sources: ["shim.c"]
+            include_dirs: ["vendor/audiocpp/include"]
+            c_flags: ["-O2", "-Wall", "-Wextra", "-Werror"]
+            libs: ["audiocpp.0"]
+            ld_flags: ["-Lvendor/audiocpp/lib"]
+        }
+    }
+}

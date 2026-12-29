@@ -1,0 +1,23 @@
+namespace app.history
+
+test "entries come back newest first, and a damaged line is skipped" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        assert load().len() == 0
+        assert record(Entry { when: 100, agent: "claude-code", voice: "af_heart", text: "First.", file: "/tmp/a.wav", seconds: 1.5 })
+        assert record(Entry { when: 200, agent: "You", voice: "bm_george", text: "Second, with \"quotes\".", file: "/tmp/b.wav", seconds: 2.0 })
+        let file = path()
+        let text = std.sys.Fs.read_text(file)?
+        std.sys.write_text(file, "${text}not json\n")?
+        let all = load()
+        assert all.len() == 2
+        assert all[0].agent == "You" && all[0].text == "Second, with \"quotes\"."
+        assert all[1].agent == "claude-code" && all[1].when == 100
+    }
+}
+
+test "how long ago, in words" {
+    assert ago(1000, 990) == "just now"
+    assert ago(1000, 700) == "5 min ago"
+    assert ago(20000, 2000) == "5 h ago"
+    assert ago(200000, 0) == "2 d ago"
+}

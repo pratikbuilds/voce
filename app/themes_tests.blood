@@ -1,0 +1,10 @@
+namespace app.themes
+
+test "every theme can be found again by its name" {
+    for i in 0..COUNT { assert named(name(i)) == i }
+}
+
+test "an unknown name gives the first theme" {
+    assert named("") == 0
+    assert named("Neon") == 0
+}

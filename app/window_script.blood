@@ -1,0 +1,199 @@
+/// The script box: turning keys and the mouse into changes to the script.
+///
+/// `draw` lays the script out in lines (see `app.lines`) and hands that
+/// layout to `typed`, which turns each key press or mouse event into an
+/// `Edit`. `edit_script` then carries the `Edit` out on the state.
+namespace app.window
+
+/// What `typed` needs to know about the picture, to turn a point on screen
+/// into a place in the script. `draw` works these out each frame, because
+/// only `draw` can measure text.
+priv struct Typeset {
+    text: str
+    lines: Vec<app.lines.Line>
+    /// The width of each ASCII character in the script's font.
+    widths: Vec<f32>
+    caret: u64
+    dragging: bool
+    /// The line at the top of the box.
+    first: u64
+}
+
+/// The space between the box's edge and its text, on every side.
+priv const PAGE_PAD: f32 = 18.0
+
+/// The place in the script nearest the point (`x`, `y`), which `ui` gives
+/// measured from the box's top left corner.
+priv fn place(t: Typeset, x: f32, y: f32) -> u64 {
+    let down = if y <= PAGE_PAD { 0 } else { ((y - PAGE_PAD) / LINE_H).to_u64() }
+    // Below the last line: the end of the script.
+    if t.first + down >= t.lines.len() { return t.text.len() }
+    app.lines.pos_at(t.text, t.lines[t.first + down], t.widths.view_of(), x - PAGE_PAD)
+}
+
+/// Turns what happens in the script box into messages for `update`.
+/// Letters arrive as `.Text`; named keys such as Enter arrive as `.Key`.
+/// Answering a mouse press with `.Send` also gives the box the keyboard, and
+/// keeps the mouse's later moves coming here until it is let go.
+priv fn typed(t: Typeset, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let cmd = e.mods.cmd
+    let opt = e.mods.opt
+    let shift = e.mods.shift
+    let at = place(t, e.x, e.y)
+    // How many whole lines fit in the box, from its height on screen.
+    let rows = std.num.max(((e.rect.h - PAGE_PAD * 2.0) / LINE_H).to_u64(), 1)
+    let up = app.lines.vertical(t.text, t.lines.view_of(), t.widths.view_of(), t.caret, false)
+    let down = app.lines.vertical(t.text, t.lines.view_of(), t.widths.view_of(), t.caret, true)
+    let edit: Edit = match move e.kind {
+        .Text { text } => .Type(text)
+        .Key { key, .. } => match key {
+            .Space => .Type(" ")
+            // Cmd+Enter is Generate; Enter alone is a new line.
+            .Enter => if cmd { return .Send(.Generate) } else { .Type("\n") }
+            // With Option these work on a word, with Cmd on the rest of the paragraph, as everywhere on a Mac.
+            .Backspace => .EraseTo(if cmd { .LineStart } else if opt { .WordLeft } else { .Left })
+            .Delete => .EraseTo(if opt { .WordRight } else { .Right })
+            .Left => .Move(if cmd { .LineStart } else if opt { .WordLeft } else { .Left }, shift)
+            .Right => .Move(if cmd { .LineEnd } else if opt { .WordRight } else { .Right }, shift)
+            // Up and Down depend on where the lines wrap, which is known here.
+            .Up => if cmd { .Move(.Start, shift) } else { .Place(up, shift) }
+            .Down => if cmd { .Move(.End, shift) } else { .Place(down, shift) }
+            .Home => .Move(.Start, shift)
+            .End => .Move(.End, shift)
+            .Char { ch } => if !cmd { return .Pass } else if ch == 'Z' || (ch == 'z' && shift) { .Redo } else if ch == 'z' { .Undo } else if ch == 'v' { .Paste } else if ch == 'c' { .CopySelection } else if ch == 'x' { .Cut } else if ch == 'a' { .SelectAll } else { return .Pass }
+            _ => return .Pass
+        }
+        .Down { clicks, .. } => .Point(at, clicks.to_u64(), shift)
+        // The mouse moving only matters while it is held down: that is a drag.
+        .Move => if t.dragging { .Place(at, true) } else { return .Pass }
+        .Up { .. } => .Release
+        .Cancel => .Release
+        .Wheel { dy, .. } => .Scroll(dy, if t.lines.len() > rows { t.lines.len() - rows } else { 0 })
+        .Focus => return .Send(.Focus(true))
+        .Blur => return .Send(.Focus(false))
+        _ => return .Pass
+    }
+    .Send(.Script(move edit, t.first, rows))
+}
+
+/// Carries out one `Edit`.
+priv fn edit_script(mut s: State, move change: Edit) needs { std.sys.Process } {
+    // Anything that moves the caret brings it back into view; looking around does not.
+    s.follow = !(change is .Scroll(_, _) | .Release | .CopySelection | .SelectAll)
+    let (from, to) = selection(s)
+    match move change {
+        .Type(piece) => replace(mut s, from, to, piece)
+        .EraseTo(motion) => {
+            if from == to {
+                let other = app.typing.go(s.text, from, motion)
+                replace(mut s, std.num.min(from, other), std.num.max(from, other), "")
+            } else {
+                replace(mut s, from, to, "")
+            }
+        }
+        .Move(motion, extend) => {
+            // Left or Right with something selected goes to that edge of the selection, as on a Mac.
+            s.caret = if extend || from == to { app.typing.go(s.text, s.caret, motion) } else if motion == .Left { from } else if motion == .Right { to } else { app.typing.go(s.text, s.caret, motion) }
+            if !extend { s.anchor = s.caret }
+        }
+        .Place(pos, extend) => {
+            s.caret = std.num.min(pos, s.text.len())
+            if !extend { s.anchor = s.caret }
+        }
+        .Point(pos, clicks, extend) => {
+            let at = std.num.min(pos, s.text.len())
+            if clicks == 2 {
+                let (start, end) = app.typing.word_at(s.text, at)
+                s.anchor = start
+                s.caret = end
+            } else if clicks >= 3 {
+                s.anchor = app.typing.line_start(s.text, at)
+                s.caret = app.typing.line_end(s.text, at)
+            } else {
+                s.caret = at
+                if !extend { s.anchor = at }
+                // Only a single press starts a drag, so a shaky double click keeps its word.
+                s.dragging = true
+            }
+        }
+        .Release => s.dragging = false
+        .SelectAll => {
+            s.anchor = 0
+            s.caret = s.text.len()
+        }
+        .CopySelection => {
+            if to > from { let _ = copy_text(s.text[from..to]) }
+        }
+        .Cut => {
+            if to > from && !s.busy && copy_text(s.text[from..to]) { replace(mut s, from, to, "") }
+        }
+        .Paste => {
+            // The clipboard replaces the selection, or goes in at the caret, like typing it.
+            match clipboard() {
+                .Some(text) => {
+                    replace(mut s, from, to, text)
+                    s.status = "Pasted ${text.len()} characters."
+                }
+                .None => s.status = "The clipboard has no text."
+            }
+        }
+        .Undo => step_back(mut s, false)
+        .Redo => step_back(mut s, true)
+        .Scroll(points, furthest) => {
+            let limit = furthest.to_f32() * LINE_H
+            let to_y = s.scroll + points
+            s.scroll = if to_y < 0.0 { 0.0 } else if to_y > limit { limit } else { to_y }
+        }
+    }
+}
+
+/// Remembers the script as it is now, so Cmd+Z can come back to it. Called
+/// before every change. Only the last 200 versions are kept, and anything
+/// waiting to be redone is forgotten: it belonged to the script as it was.
+priv fn remember(mut s: State) {
+    if s.past.len() >= 200 {
+        // `remove` fails only for a position past the end, which 0 never is here.
+        let _: Option<Version> = try s.past.remove(0)
+    }
+    s.past.push(Version { text: s.text.clone(), caret: s.caret })
+    s.future = []
+}
+
+/// Undo and redo are the same move in opposite directions: take the newest
+/// version off one list, put the script as it is now on the other, and show
+/// the version taken. Undo takes from `past`; redo takes from `future`.
+priv fn step_back(mut s: State, redo: bool) {
+    if s.busy { return }
+    let taken: Option<Version> = try { if redo { s.future.pop()? } else { s.past.pop()? } }
+    let .Some(version) = taken else { return }
+    let now = Version { text: s.text.clone(), caret: s.caret }
+    if redo { s.past.push(move now) } else { s.future.push(move now) }
+    edit(mut s, version.text.clone(), version.caret)
+}
+
+/// The selection as where it starts and ends, whichever way it was made.
+/// The two are the same place when nothing is selected.
+priv fn selection(s: State) -> (u64, u64) {
+    let a = std.num.min(s.anchor, s.text.len())
+    let b = std.num.min(s.caret, s.text.len())
+    (std.num.min(a, b), std.num.max(a, b))
+}
+
+/// Replaces the script from `from` up to `to` with `piece`, and leaves the
+/// caret after it. Every key that changes the script comes through here.
+priv fn replace(mut s: State, from: u64, to: u64, piece: str) {
+    if s.busy || (from == to && piece.is_empty()) { return }
+    remember(mut s)
+    edit(mut s, app.typing.replace(s.text, from, to, piece), from + piece.len())
+}
+
+/// The one place the script changes. The recording no longer matches it, so
+/// the recording is forgotten, and the note about its size is worked out again.
+priv fn edit(mut s: State, move text: str, caret: u64) {
+    s.text = move text
+    s.caret = caret
+    s.anchor = caret
+    s.follow = true
+    s.result = ""
+    refresh_note(mut s)
+}

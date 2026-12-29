@@ -1,0 +1,57 @@
+/// A record of every recording Voce has made, and who asked for it.
+///
+/// It is one text file, ~/Library/Application Support/Voce/history.jsonl,
+/// with one JSON object per line. The window, the command line and the MCP
+/// server are separate runs of the program, so a file is how they share it.
+namespace app.history
+
+@derive(std.Json)
+pub struct Entry {
+    /// When it was made: seconds since the start of 1970.
+    when: i64
+    /// Who asked: the name an AI agent gave when it connected, or "You" for the window.
+    agent: str
+    voice: str
+    text: str
+    /// Where the recording was saved.
+    file: str
+    seconds: f64
+}
+
+pub fn path() -> str needs { std.sys.Env } {
+    app.support.path("history.jsonl")
+}
+
+/// The time now, as seconds since the start of 1970.
+pub fn now() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000
+}
+
+/// Adds `entry` to the end of the file. Returns false if the file could not be written.
+pub fn record(entry: Entry) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let file = path()
+    let before: Option<str> = try std.sys.Fs.read_text(file)
+    app.support.save_text(file, "${before ?? ""}${std.json.encode(entry)}\n")
+}
+
+/// Every entry, newest first. Lines that are not valid entries are skipped.
+pub fn load() -> Vec<Entry> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path())
+    let lines = (text ?? "").split("\n")
+    let out: Vec<Entry> = []
+    // The file's last line is the newest, so walk it backwards.
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if lines[i].trim().is_empty() { continue }
+        let entry: Option<Entry> = try std.json.decode<Entry>(lines[i])
+        if entry is .Some(e) { out.push(e) }
+    }
+    out
+}
+
+/// How long ago `when` was, in words: "just now", "5 min ago", "3 h ago", "2 d ago".
+pub fn ago(now: i64, when: i64) -> str {
+    let seconds = now - when
+    if seconds < 60 { "just now" } else if seconds < 3600 { "${seconds / 60} min ago" } else if seconds < 86400 { "${seconds / 3600} h ago" } else { "${seconds / 86400} d ago" }
+}

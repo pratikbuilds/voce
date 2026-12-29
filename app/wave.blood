@@ -1,0 +1,43 @@
+/// Turning a recording into the columns of a waveform picture.
+namespace app.wave
+
+/// Splits `samples` into `bars` equal stretches and gives the average
+/// loudness of each, scaled so the loudest bar of all is 1.0. A sample is a
+/// number from -1 to 1: how far the speaker cone is pushed at that instant.
+/// Loudness is how far from 0 it is, in either direction.
+///
+/// The average is used, not the single loudest sample: nearly every stretch
+/// of speech has one loud sample in it, so a picture of those is a solid
+/// block. The average is low for a soft consonant and high for an open
+/// vowel, which gives the shape people expect a recording to have.
+pub fn levels(samples: [f32], bars: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if samples.len() == 0 || bars == 0 { return out }
+    let loudest: f32 = 0.0
+    for bar in 0..bars {
+        let from = samples.len() * bar / bars
+        let to = samples.len() * (bar + 1) / bars
+        let sum: f32 = 0.0
+        for i in from..to {
+            sum += if samples[i] < 0.0 { 0.0 - samples[i] } else { samples[i] }
+        }
+        let level = if to > from { sum / (to - from).to_f32() } else { 0.0 }
+        if level > loudest { loudest = level }
+        out.push(level)
+    }
+    if loudest > 0.0 {
+        for i in 0..out.len() { out[i] = out[i] / loudest }
+    }
+    out
+}
+
+/// The part of `samples` from `share` of the way through (0 to 1) to the end.
+/// It starts on a whole frame, so a stereo recording keeps left and right in step.
+pub fn tail(samples: [f32], channels: u64, share: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let step = std.num.max(channels, 1)
+    let frames = samples.len() / step
+    let first = std.num.min((share * frames.to_f32()).to_u64(), frames) * step
+    for i in first..samples.len() { out.push(samples[i]) }
+    out
+}

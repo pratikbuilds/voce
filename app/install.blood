@@ -1,0 +1,88 @@
+/// Downloading a speech model from inside the window.
+///
+/// The real work is done by two shell scripts, the same ones a developer can
+/// run by hand: scripts/install-kokoro.sh and scripts/fetch-caramel.sh. A
+/// download takes minutes and the window must not freeze, so `start` launches
+/// the script in the background and returns at once. The script's output goes
+/// to a log file, and when it ends the shell writes its exit status to a
+/// second file. `poll` reads those two files to see how far it has got.
+namespace app.install
+
+@derive(Copy, Eq)
+pub enum Model {
+    Kokoro
+    Caramel
+}
+
+/// What the window says before a model is downloaded.
+pub fn pitch(m: Model) -> str {
+    match m {
+        .Kokoro => "A 190 MB download, kept in your Library folder."
+        .Caramel => "A 2.4 GB download plus Python packages, kept in your Library folder. It needs Homebrew and takes several minutes."
+    }
+}
+
+pub fn name(m: Model) -> str {
+    match m {
+        .Kokoro => "Kokoro-82M"
+        .Caramel => "Caramel-2"
+    }
+}
+
+priv fn script_name(m: Model) -> str {
+    match m {
+        .Kokoro => "install-kokoro.sh"
+        .Caramel => "fetch-caramel.sh"
+    }
+}
+
+/// Where the install script is. In Voce.app it sits in Contents/Resources,
+/// beside the Contents/MacOS folder that holds the program. In a checkout it
+/// is in scripts/, beside the build/ folder.
+pub fn find_script(m: Model) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let here = app.support.folder_of(app.support.program())
+    let file = script_name(m)
+    for path in ["$here/../Resources/$file", "$here/../scripts/$file", "scripts/$file"] {
+        if std.sys.Fs.exists(path) ?? false { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// The name the download runs under in `app.background`.
+pub const JOB: str = "install"
+
+/// Starts the download in the background. Returns false if it could not start.
+pub fn start(m: Model) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(script) = find_script(m) else { return false }
+    app.background.start(JOB, ["/bin/sh", script])
+}
+
+/// Megabytes of model `m` on disk so far, while it downloads.
+pub fn megabytes(m: Model) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match m {
+        .Kokoro => kokoro_megabytes()
+        .Caramel => caramel_megabytes()
+    }
+}
+
+/// Caramel-2 arrives as many files, so its progress is the size of its folder, asked of `du`.
+priv fn caramel_megabytes() -> u64 needs { std.sys.Env, std.sys.Process } {
+    let .Some(out) = app.run_tool(["du", "-sm", app.support.path("caramel-2")]) else { return 0 }
+    // `du` prints the size, a tab, then the folder.
+    megabytes_in(out.stdout)
+}
+
+/// The number at the start of a line printed by `du -sm`.
+pub fn megabytes_in(line: str) -> u64 {
+    let size = line.split("\t")[0].trim()
+    (try std.num.parse_u64(size)).ok() ?? 0
+}
+
+/// The Kokoro script downloads one file, so the size of that file is the progress.
+priv fn kokoro_megabytes() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let info: Option<std.sys.Stat> = try std.sys.Fs.stat("${app.models_dir()}/${app.MODEL_FILE}.part")
+    match info {
+        .Some(stat) => stat.len / 1000000
+        .None => 0
+    }
+}

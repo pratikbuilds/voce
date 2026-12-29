@@ -1,0 +1,137 @@
+/// Where the script's lines break, and which character is at a point.
+///
+/// The script box draws each line itself, so that it knows exactly where
+/// every line starts. That is what makes these work: Up and Down, clicking
+/// to place the caret, dragging to select, and showing a selection.
+///
+/// A character's width comes from a table with one entry per ASCII
+/// character, measured by the window in the script's font. Adding widths up
+/// ignores the tiny adjustments a font makes between some pairs of letters,
+/// so a result can be a point or so out. That is fine for choosing where to
+/// wrap and which letter a click is nearest.
+namespace app.lines
+
+/// One line as shown: the bytes from `start` up to `end` of the script.
+@derive(Copy, Eq)
+pub struct Line {
+    start: u64
+    end: u64
+    /// True when the line ended because it was full, false when it ended at
+    /// a line break or at the end of the script. A full line ends with the
+    /// space it broke at, and `end` is also the start of the next line.
+    soft: bool = false
+}
+
+/// How wide the character that starts with byte `b` is.
+pub fn width_of(widths: [f32], b: u8) -> f32 {
+    let i = b.to_u64()
+    // The second and later bytes of a character add nothing; its first byte counted.
+    if b >= 0x80u8 && b < 0xC0u8 { return 0.0 }
+    if i < widths.len() { return widths[i] }
+    // Not ASCII: assume a wide letter.
+    if widths.len() > 109 { widths[109] } else { 0.0 }
+}
+
+/// Breaks `text` into lines no wider than `max`. A line breaks at a line
+/// break, or after the last space that fits; a single word wider than `max`
+/// is cut where it stops fitting. There is always at least one line.
+pub fn wrap(text: str, widths: [f32], max: f32) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let start = 0
+    // Just after the last space on this line, or `start` if there is none yet.
+    let gap = 0
+    let width: f32 = 0.0
+    // The line's width as it was just after that space.
+    let gap_width: f32 = 0.0
+    let i = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\n' {
+            out.push(Line { start, end: i })
+            start = i + 1
+            gap = start
+            width = 0.0
+            i += 1
+            continue
+        }
+        let w = width_of(widths, b)
+        if width + w > max && i > start && b != ' ' {
+            // Full. Go back to the last space if there is one, or cut here.
+            let cut = if gap > start { gap } else { i }
+            out.push(Line { start, end: cut, soft: true })
+            width = if gap > start { width - gap_width } else { 0.0 }
+            start = cut
+            gap = start
+        }
+        width += w
+        i += 1
+        if b == ' ' {
+            gap = i
+            gap_width = width
+        }
+    }
+    out.push(Line { start, end: text.len() })
+    out
+}
+
+/// The line the caret at `pos` is on: the last line that starts at or before it.
+pub fn line_of(lines: [Line], pos: u64) -> u64 {
+    let found = 0
+    for i in 0..lines.len() {
+        if lines[i].start <= pos { found = i }
+    }
+    found
+}
+
+/// The last place the caret can be on `line`. On a full line that is before
+/// its final space, because after that space is the start of the next line.
+pub fn last_pos(line: Line) -> u64 {
+    if line.soft && line.end > line.start { line.end - 1 } else { line.end }
+}
+
+/// How far from the line's left edge the caret at `pos` is.
+pub fn x_of(text: str, line: Line, widths: [f32], pos: u64) -> f32 {
+    let x: f32 = 0.0
+    for i in line.start..std.num.min(pos, line.end) { x += width_of(widths, text.byte(i)) }
+    x
+}
+
+/// The caret position on `line` nearest to `x` points from its left edge.
+pub fn pos_at(text: str, line: Line, widths: [f32], x: f32) -> u64 {
+    let last = last_pos(line)
+    let left: f32 = 0.0
+    let i = line.start
+    while i < last {
+        // The whole character: its first byte and any that follow it.
+        let next = app.typing.right(text, i)
+        let w = width_of(widths, text.byte(i))
+        // Nearer this character's left edge than its right one: the caret goes before it.
+        if x < left + w / 2.0 { return i }
+        left += w
+        i = next
+    }
+    last
+}
+
+/// Where the caret lands one line up or down from `pos`, staying as near as
+/// it can to the same distance from the left. Up from the first line goes to
+/// the start of the script, and down from the last to its end.
+pub fn vertical(text: str, lines: [Line], widths: [f32], pos: u64, down: bool) -> u64 {
+    let at = line_of(lines, pos)
+    if down && at + 1 >= lines.len() { return text.len() }
+    if !down && at == 0 { return 0 }
+    let x = x_of(text, lines[at], widths, pos)
+    pos_at(text, lines[if down { at + 1 } else { at - 1 }], widths, x)
+}
+
+/// The first line to show in a box that fits `rows` of the script's `count`
+/// lines. `top` is where the user last scrolled to. If `follow` is set and
+/// the caret's line is outside what that would show, the box moves just far
+/// enough to bring it in: typing past the bottom scrolls one line at a time.
+pub fn first_shown(top: u64, caret_line: u64, rows: u64, count: u64, follow: bool) -> u64 {
+    let fits = std.num.max(rows, 1)
+    // The furthest down the box can go: the last line at the bottom.
+    let at = std.num.min(top, if count > fits { count - fits } else { 0 })
+    if !follow { return at }
+    if caret_line < at { caret_line } else if caret_line >= at + fits { caret_line + 1 - fits } else { at }
+}

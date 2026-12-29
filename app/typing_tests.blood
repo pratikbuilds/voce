@@ -1,0 +1,36 @@
+namespace app.typing
+
+test "replace puts a piece where a stretch was" {
+    assert replace("held", 2, 2, "llo wor") == "hello world"
+    assert replace("hello", 1, 4, "") == "ho"
+    assert replace("hello", 0, 5, "Hi") == "Hi"
+    // Places past the end are treated as the end.
+    assert replace("ab", 99, 99, "c") == "abc"
+}
+
+test "the caret steps over a whole character, however many bytes it takes" {
+    // "é" is two bytes, so "café" is five.
+    let word = "café"
+    assert word.len() == 5
+    assert left(word, 5) == 3
+    assert right(word, 3) == 5
+    assert left(word, 0) == 0
+    assert right(word, 5) == 5
+}
+
+test "word and line jumps land on the edges of words and paragraphs" {
+    let text = "one two\nthree"
+    assert word_left(text, 7) == 4
+    assert word_left(text, 4) == 0
+    assert word_right(text, 0) == 3
+    assert word_right(text, 3) == 7
+    assert line_start(text, 10) == 8
+    assert line_end(text, 1) == 7
+    assert line_end(text, 9) == 13
+}
+
+test "a double click finds the word around it" {
+    assert word_at("one two three", 5) == (4, 7)
+    assert word_at("one two three", 4) == (4, 7)
+    assert word_at("one", 3) == (0, 3)
+}

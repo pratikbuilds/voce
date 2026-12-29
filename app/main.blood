@@ -1,0 +1,223 @@
+/// `voce`: local text to speech.
+///   voce say [options] TEXT...   speak text, save a WAV file
+///   voce voices [--json]         list voices
+///   voce mcp                     run as an MCP server for agents
+///   voce                         open the window
+namespace app
+
+priv const USAGE: str = """
+voce: local text to speech
+
+  voce say [options] TEXT...     speak TEXT and save it as a WAV file
+      --voice ID                 voice to use (default af_heart)
+      --speed N                  0.5 to 2.0 (default 1.0); Kokoro voices
+      --tone NAME                normal, thinking, happy, excited, serious or shout;
+                                 Caramel-2 voices
+      --takes N                  1 to 4 (default 4): takes Caramel-2 makes of each
+                                 chunk before keeping the cleanest; 1 is fastest
+      --out FILE, -o FILE        where to save the WAV file
+      --file FILE                read the script from FILE
+      --play                     play the result when done
+      --model PATH               model file to use
+      --json                     print the result as JSON
+      --pieces DIR               also write each chunk to DIR as it is finished
+  voce voices [--json]           list the voices
+  voce mcp                       run as an MCP server on standard input and output
+  voce                           open the window
+  voce open FILE                 open the window with the script in FILE
+"""
+
+pub fn main() -> u8 {
+    // `main` is the only place allowed to hand out the operating system (`Host`)
+    // and the C library (`engine.Shim`, wrapped by `engine.Tts.Live`).
+    // Everything below asks for what it uses with `needs`.
+    provide { std.sys.Host } {
+        provide { engine.Shim, engine.Tts.Live } {
+            let args = std.os.args()
+            if args.is_empty() {
+                return provide { ui.WindowHost } { window.run("") }
+            }
+            let command = args[0]
+            if command == "open" {
+                if args.len() != 2 {
+                    std.sys.Stdio.eprintln("voce: open takes one text file")
+                    return 2
+                }
+                let script = std.sys.Fs.read_text(args[1]) catch {
+                    _ => {
+                        std.sys.Stdio.eprintln("voce: cannot read ${args[1]}")
+                        return 1
+                    }
+                }
+                return provide { ui.WindowHost } { window.run(script) }
+            }
+            if command == "say" { return say_command(args.view_of()[1..args.len()]) }
+            if command == "voices" { return voices_command(args.len() > 1 && args[1] == "--json") }
+            if command == "mcp" { return mcp_server.run() }
+            if command == "help" || command == "--help" || command == "-h" {
+                print(USAGE)
+                return 0
+            }
+            std.sys.Stdio.eprintln("voce: unknown command $command")
+            print(USAGE)
+            2
+        }
+    }
+}
+
+/// Writes `s` to standard output. A closed pipe is not worth reporting.
+priv fn print(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(s)
+}
+
+priv fn voices_command(json: bool) -> u8 needs { std.sys.Stdio } {
+    if json {
+        print(std.json.encode(voices.all()))
+        print("\n")
+        return 0
+    }
+    for v in voices.all() {
+        print("${v.id}\t${v.engine}\t${v.language}\t${v.gender}\n")
+    }
+    0
+}
+
+/// What `voce say --json` prints.
+@derive(std.Json)
+pub struct SayResult {
+    file: str
+    voice: str
+    seconds: f64
+    sample_rate: u64
+    took_seconds: f64
+}
+
+priv fn say_command(args: [str]) -> u8
+    needs { engine.Tts, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let a = parse_say(args) catch {
+        UsageError { message } => {
+            std.sys.Stdio.eprintln("voce: $message")
+            return 2
+        }
+    }
+    let text = if a.file.is_empty() {
+        a.text.clone()
+    } else {
+        std.sys.Fs.read_text(a.file) catch {
+            _ => {
+                std.sys.Stdio.eprintln("voce: cannot read ${a.file}")
+                return 1
+            }
+        }
+    }
+    let out_path = if a.out.is_empty() { "voce-output.wav" } else { a.out.clone() }
+    let started = std.perf.now_ns()
+    let how = Delivery { voice: a.voice.clone(), speed: a.speed.clone(), tone: a.tone.clone(), takes: a.takes.clone() }
+    let outcome = try speak_to_file(a.model, text, how, out_path, a.pieces)
+    let audio_seconds = match outcome {
+        .Ok(s) => s
+        .Err(e) => {
+            std.sys.Stdio.eprintln("voce: ${e.message}")
+            return 1
+        }
+    }
+    let took = (std.perf.now_ns() - started).to_f64() / 1000000000.0
+    if a.json {
+        let result = SayResult {
+            file: out_path.clone(),
+            voice: a.voice.clone(),
+            seconds: round2(audio_seconds.seconds),
+            sample_rate: audio_seconds.sample_rate,
+            took_seconds: round2(took),
+        }
+        print(std.json.encode(result))
+        print("\n")
+    } else {
+        print("saved $out_path (${round2(audio_seconds.seconds)} s of audio in ${round2(took)} s)\n")
+    }
+    if a.play || a.out.is_empty() { play_file(out_path) }
+    0
+}
+
+/// Length and format of a finished recording.
+@derive(Copy)
+pub struct Spoken {
+    seconds: f64
+    sample_rate: u64
+}
+
+/// Any reason a recording could not be made, as a sentence for the user.
+@derive(Show)
+pub struct SpeakError { message: str }
+
+/// Finds and loads the model. `explicit` is a path from the user, or "" to look in the usual places.
+/// Returns a handle to release with `engine.Tts.free`.
+pub fn open_model(explicit: str) -> u64
+    needs { engine.Tts, std.sys.Env, std.sys.Fs }
+    fails { SpeakError }
+{
+    let .Some(path) = find_model(explicit) else {
+        if !explicit.is_empty() { fail SpeakError { message: "there is no model file at $explicit" } }
+        fail SpeakError { message: missing_model_help() }
+    }
+    engine.Tts.load(path, MODEL_FAMILY, "best") catch {
+        engine.EngineError { message } => fail SpeakError { message: "cannot load the model: $message" }
+    }
+}
+
+/// Narrates `text` and writes a WAV file to `out_path`, with the engine the voice belongs to.
+/// This is the whole pipeline for a one-off request. `model` is a Kokoro model path, or "".
+/// `pieces` is a folder to write each chunk to as well, or "".
+pub fn speak_to_file(model: str, text: str, how: Delivery, out_path: str, pieces: str) -> Spoken
+    needs { engine.Tts, std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { SpeakError }
+{
+    if voices.is_caramel(how.voice) {
+        let .Some(dir) = caramel.find() else { fail SpeakError { message: caramel.missing_help() } }
+        return provide { Speaker.Caramel(dir) } {
+            narrate_to_file(text, how, out_path, pieces)?
+        }
+    }
+    let handle = open_model(model)?
+    defer engine.Tts.free(handle)
+    provide { Speaker.Kokoro(handle) } {
+        narrate_to_file(text, how, out_path, pieces)?
+    }
+}
+
+/// Narrates `text` with whichever `Speaker` is provided and writes a WAV file.
+pub fn narrate_to_file(text: str, how: Delivery, out_path: str, pieces: str) -> Spoken
+    needs { Speaker, std.sys.Fs }
+    fails { SpeakError }
+{
+    let audio = narrate(text, how, pieces) catch {
+        engine.EngineError { message } => fail SpeakError { message: "the speech engine failed: $message" }
+        EmptyScript {} => fail SpeakError { message: "there is no text to speak" }
+    }
+    let spoken = Spoken { seconds: audio.seconds(), sample_rate: audio.sample_rate }
+    if !support.save(out_path, wav.encode(audio)) { fail SpeakError { message: "cannot write $out_path" } }
+    spoken
+}
+
+/// Plays a sound file with macOS's built-in `afplay` and waits for it to finish.
+pub fn play_file(path: str) needs { std.sys.Process, std.sys.Stdio } {
+    if run_tool(["afplay", path.clone()]).is_none() {
+        std.sys.Stdio.eprintln("voce: could not play $path")
+    }
+}
+
+/// Runs a program and waits for it. `.None` if it could not start or exited with an error.
+/// `argv` is the program name followed by its arguments.
+pub fn run_tool(argv: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let command = std.sys.argv_command(argv)
+    // `argv_command` throws the program's output away; keep it, for `pbpaste`.
+    command.stdout = .Capture
+    let out: Option<std.sys.Output> = try std.sys.Process.run(command)
+    out
+}
+
+/// `x` rounded to two decimal places, for printing.
+pub fn round2(x: f64) -> f64 {
+    std.f64.round(x * 100.0) / 100.0
+}

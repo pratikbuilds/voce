@@ -1,0 +1,80 @@
+/// Every voice the app offers. The voice also decides the engine: Kokoro voices
+/// ship inside the Kokoro model file, and the two Caramel-2 voices run in Python.
+/// A Kokoro id's first letter is its language and its second letter is f (female) or m (male).
+namespace app.voices
+
+pub const DEFAULT: str = "af_heart"
+
+@derive(std.Json)
+pub struct Voice {
+    id: str
+    /// "kokoro" or "caramel".
+    engine: str
+    language: str
+    gender: str
+}
+
+priv const CARAMEL: [str; 2] = ["caramel-2-female", "caramel-2-male"]
+
+/// The ways a Caramel-2 voice can say a line.
+pub const TONES: [str; 6] = ["normal", "thinking", "happy", "excited", "serious", "shout"]
+
+priv const AMERICAN: [str; 20] = [
+    "af_heart", "af_bella", "af_nicole", "af_sarah", "af_alloy", "af_aoede", "af_jessica",
+    "af_kore", "af_nova", "af_river", "af_sky", "am_adam", "am_michael", "am_echo", "am_eric",
+    "am_fenrir", "am_liam", "am_onyx", "am_puck", "am_santa",
+]
+
+priv const BRITISH: [str; 8] = [
+    "bf_emma", "bf_alice", "bf_isabella", "bf_lily", "bm_george", "bm_daniel", "bm_fable", "bm_lewis",
+]
+
+/// The ids of every voice: Caramel-2 first, then Kokoro's American and British voices.
+pub fn ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for id in CARAMEL { out.push(id.clone()) }
+    for id in AMERICAN { out.push(id.clone()) }
+    for id in BRITISH { out.push(id.clone()) }
+    out
+}
+
+/// Every voice with its engine, language and gender.
+pub fn all() -> Vec<Voice> {
+    let out: Vec<Voice> = []
+    for id in ids() {
+        out.push(Voice { id: id.clone(), engine: engine_of(id), language: language_of(id), gender: gender_of(id) })
+    }
+    out
+}
+
+/// Whether `id` names a voice this app offers.
+pub fn is_known(id: str) -> bool {
+    ids().contains(id)
+}
+
+/// The language code audio.cpp expects for `voice`. Kokoro requires it to match the voice.
+pub fn language_of(voice: str) -> str {
+    if voice.starts_with("b") { "en-gb" } else { "en-us" }
+}
+
+/// Whether `name` is one of `TONES`.
+pub fn is_tone(name: str) -> bool {
+    for tone in TONES { if tone == name { return true } }
+    false
+}
+
+/// Whether `voice` is spoken by Caramel-2 and not by Kokoro.
+pub fn is_caramel(voice: str) -> bool {
+    voice.starts_with("caramel-")
+}
+
+/// "caramel" or "kokoro".
+pub fn engine_of(voice: str) -> str {
+    if is_caramel(voice) { "caramel" } else { "kokoro" }
+}
+
+/// "female" or "male".
+pub fn gender_of(voice: str) -> str {
+    if is_caramel(voice) { return if voice.ends_with("-male") { "male" } else { "female" } }
+    if voice.len() > 1 && voice.byte(1) == 'm' { "male" } else { "female" }
+}

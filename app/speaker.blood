@@ -1,0 +1,46 @@
+/// `Speaker` is the one interface the rest of the app uses to turn text into sound.
+/// The command line, the window and the MCP server all ask for `needs { Speaker }`
+/// and never learn which engine is behind it. Tests provide `Speaker.Fake`.
+namespace app
+
+/// How a piece of text should be spoken.
+pub struct Delivery {
+    /// A voice id from `voices.ids()`. It also decides which engine speaks.
+    voice: str = "af_heart"
+    /// Kokoro only: a number as text, such as "1.0".
+    speed: str = "1.0"
+    /// Caramel-2 only: one of `voices.TONES`.
+    tone: str = "normal"
+    /// Caramel-2 only: how many takes it makes before keeping the cleanest, "1" to "4".
+    /// 4 is its own default; 1 is about twice as fast.
+    takes: str = "4"
+}
+
+pub service Speaker {
+    /// Speaks one short piece of text.
+    fn speak(text: str, how: Delivery) -> engine.Audio fails { engine.EngineError }
+}
+
+/// Kokoro, loaded through audio.cpp. `handle` comes from `engine.Tts.load`.
+pub layer Speaker.Kokoro(handle: u64): Speaker needs { engine.Tts } {
+    fn speak(text: str, how: Delivery) -> engine.Audio fails { engine.EngineError } {
+        engine.Tts.synthesize(handle, text, voices.language_of(how.voice), how.voice, how.speed)?
+    }
+}
+
+/// Caramel-2, run as a separate Python program in the folder `dir`. See caramel.blood.
+pub layer Speaker.Caramel(dir: str): Speaker needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    fn speak(text: str, how: Delivery) -> engine.Audio fails { engine.EngineError } {
+        caramel.speak(dir, text, how)?
+    }
+}
+
+/// A stand-in for tests: 0.01 seconds of silence per byte of text, at 24 kHz mono.
+pub layer Speaker.Fake: Speaker {
+    fn speak(text: str, how: Delivery) -> engine.Audio fails { engine.EngineError } {
+        if how.voice == "broken" {
+            fail engine.EngineError { message: "the fake engine was asked to fail" }
+        }
+        engine.Audio { samples: Vec.filled(text.len() * 240, 0.0), sample_rate: 24000, channels: 1 }
+    }
+}

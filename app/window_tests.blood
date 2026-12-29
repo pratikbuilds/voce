@@ -1,0 +1,283 @@
+namespace app.window
+
+/// What the speaking program would leave behind for chunk number `n`: half a
+/// second of silence and its marker.
+priv fn leave_piece(n: u64) needs { std.sys.Fs } {
+    let silence = engine.Audio { samples: Vec.filled(12000, 0.0), sample_rate: 24000, channels: 1 }
+    assert app.support.save("/tmp/voce-job/$n.wav", app.wav.encode(silence))
+    assert app.support.save_text("/tmp/voce-job/$n.done", "")
+}
+
+test "Generate hands the script to the speaking program and takes its chunks in as they arrive" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "${"a".repeat(200)}. ${"b".repeat(200)}.", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        assert s.busy && s.total == 2 && cmds.len() == 1
+        assert s.status == "Speaking 1 of 2…"
+        assert std.sys.Fs.read_text("/tmp/voce-job/script.txt")? == s.text
+
+        // Nothing has been spoken yet: the window just waits.
+        step(mut s, mut cmds)
+        assert s.busy && s.done == 0
+
+        leave_piece(1)
+        step(mut s, mut cmds)
+        assert s.done == 1 && s.status == "Speaking 2 of 2…"
+        assert s.recording.samples.len() == 12000
+
+        leave_piece(2)
+        step(mut s, mut cmds)
+        assert !s.busy
+        // Two half-second chunks and the 0.25 s gap between them.
+        assert s.status.contains("1.25 s")
+        assert s.result.ends_with(".wav") && s.result.contains("/takes/take-")
+        assert std.sys.Fs.exists(s.result)?
+    }
+}
+
+test "Generate with no text does not start a job" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "   ", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        assert !s.busy
+        assert cmds.len() == 0
+        assert s.status == "There is no text to speak."
+    }
+}
+
+test "a speaking program that fails ends the job with what it said" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "Hello.", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        // What `voce say` prints and how it exits when there is no model.
+        std.sys.write_text("/tmp/voce-speak.log", "voce: No speech model found.\n")?
+        std.sys.write_text("/tmp/voce-speak.status", "1\n")?
+        step(mut s, mut cmds)
+        assert !s.busy && s.result.is_empty()
+        assert s.status == "No speech model found."
+    }
+}
+
+test "Save copies the finished recording without generating again" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "Hello.", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        leave_piece(1)
+        step(mut s, mut cmds)
+        assert !s.busy
+        update(mut s, .Save(false), mut cmds)
+        assert s.status.starts_with("Saved")
+        assert std.sys.Fs.read("./Documents/Voce/voce-001.wav")?.len() == 44 + 12000 * 2
+    }
+}
+
+test "changing the text, voice or speed discards the old result" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let cmds = ui.Cmds.new<Msg>()
+        let s = State { result: "/tmp/old.wav" }
+        update(mut s, .Voice(3), mut cmds)
+        assert s.result.is_empty()
+        s.result = "/tmp/old.wav"
+        update(mut s, .Speed(2), mut cmds)
+        assert s.result.is_empty()
+        s.result = "/tmp/old.wav"
+        update(mut s, .Clear, mut cmds)
+        s.result = "/tmp/old.wav"
+        update(mut s, .Script(.Type("New words"), 0, 12), mut cmds)
+        update(mut s, .Script(.Type("!"), 0, 12), mut cmds)
+        update(mut s, .Script(.Move(.Left, false), 0, 12), mut cmds)
+        update(mut s, .Script(.EraseTo(.Left), 0, 12), mut cmds)
+        update(mut s, .Script(.Type("."), 0, 12), mut cmds)
+        assert s.result.is_empty() && s.text == "New word.!"
+    }
+}
+
+test "Stop abandons a job part way through" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "${"a".repeat(200)}. ${"b".repeat(200)}.", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        leave_piece(1)
+        step(mut s, mut cmds)
+        update(mut s, .Stop, mut cmds)
+        assert !s.busy && s.result.is_empty()
+        assert s.status == "Stopped."
+        // A chunk that turns up afterwards is ignored.
+        leave_piece(2)
+        step(mut s, mut cmds)
+        assert s.done == 1 && s.result.is_empty()
+    }
+}
+
+test "names and notes shown in the window" {
+    assert voice_name("af_heart") == "Heart"
+    assert voice_name("bm_george") == "George"
+    assert voice_note("bm_george") == "Male"
+    assert group_starting_at(22) == .Some("KOKORO · BRITISH") && group_starting_at(5) == .None
+    assert size_note("Hello.", 300) == "1 chunk · 6 characters · about 1 s"
+    assert size_note("  ", 300) == "Empty"
+}
+
+test "Cmd+Z takes back changes one at a time, and Cmd+A makes the next key replace everything" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "One", caret: 3 }
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .Script(.Type(" two"), 0, 12), mut cmds)
+        update(mut s, .Script(.EraseTo(.Left), 0, 12), mut cmds)
+        assert s.text == "One tw"
+        update(mut s, .Script(.Undo, 0, 12), mut cmds)
+        assert s.text == "One two" && s.caret == 7
+        update(mut s, .Script(.Undo, 0, 12), mut cmds)
+        assert s.text == "One" && s.caret == 3
+        // Nothing left to take back: the script stays as it is.
+        update(mut s, .Script(.Undo, 0, 12), mut cmds)
+        assert s.text == "One"
+        update(mut s, .Script(.SelectAll, 0, 12), mut cmds)
+        update(mut s, .Script(.Type("New"), 0, 12), mut cmds)
+        assert s.text == "New" && s.caret == 3 && s.anchor == 3
+    }
+}
+
+test "Use script puts a history entry's words and voice back" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { page: .History }
+        s.history.push(app.history.Entry { when: 0, agent: "claude-code", voice: "bm_george", text: "Earlier words.", file: "", seconds: 1.0 })
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .Reuse(0), mut cmds)
+        assert s.text == "Earlier words." && s.page == .Script
+        assert app.voices.ids()[s.voice] == "bm_george"
+    }
+}
+
+test "a voice's sample is made in the background once, then played from its file" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let s = State { kokoro_installed: true, playing: true }
+        // Voice 3 is a Kokoro voice with no sample file yet.
+        let cmds = ui.Cmds.new<Msg>()
+        preview(mut s, 3, mut cmds)
+        assert s.sampling == .Some(3) && cmds.len() == 1
+        // The speaking program finishes.
+        std.sys.write_text("/tmp/voce-sample.status", "0\n")?
+        sample_step(mut s, mut cmds)
+        assert s.sampling is .None && !s.playing && s.status.starts_with("That was")
+        // Voice 0 is Caramel-2, which is not installed here: nothing happens.
+        let before = cmds.len()
+        preview(mut s, 0, mut cmds)
+        assert s.sampling is .None && cmds.len() == before
+    }
+}
+
+test "undo and redo walk back and forth through the script's versions" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "One", caret: 3, anchor: 3 }
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .Script(.Type(" two"), 0, 12), mut cmds)
+        update(mut s, .Script(.Type(" three"), 0, 12), mut cmds)
+        update(mut s, .Script(.Undo, 0, 12), mut cmds)
+        update(mut s, .Script(.Undo, 0, 12), mut cmds)
+        assert s.text == "One"
+        update(mut s, .Script(.Redo, 0, 12), mut cmds)
+        assert s.text == "One two" && s.caret == 7
+        // A new change means there is nothing left to redo.
+        update(mut s, .Script(.Type("!"), 0, 12), mut cmds)
+        update(mut s, .Script(.Redo, 0, 12), mut cmds)
+        assert s.text == "One two!"
+    }
+}
+
+test "a selection is replaced by what is typed, and erased by Backspace" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "one two three", caret: 4, anchor: 4 }
+        let cmds = ui.Cmds<Msg>.new()
+        // Shift+Option+Right selects "two".
+        update(mut s, .Script(.Move(.WordRight, true), 0, 12), mut cmds)
+        assert selection(s) == (4, 7)
+        update(mut s, .Script(.Type("2"), 0, 12), mut cmds)
+        assert s.text == "one 2 three" && s.caret == 5 && s.anchor == 5
+        // A drag backwards selects just as well: the caret is the end that moves.
+        update(mut s, .Script(.Point(11, 1, false), 0, 12), mut cmds)
+        update(mut s, .Script(.Place(6, true), 0, 12), mut cmds)
+        update(mut s, .Script(.Release, 0, 12), mut cmds)
+        assert selection(s) == (6, 11) && !s.dragging
+        update(mut s, .Script(.EraseTo(.Left), 0, 12), mut cmds)
+        assert s.text == "one 2 " && s.caret == 6
+        // Option+Backspace with nothing selected removes the word before the caret.
+        update(mut s, .Script(.EraseTo(.WordLeft), 0, 12), mut cmds)
+        assert s.text == "one "
+    }
+}
+
+test "clicks select: two for a word, three for a paragraph, and Left goes to the selection's start" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "one two\nthree", caret: 0, anchor: 0 }
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .Script(.Point(5, 2, false), 0, 12), mut cmds)
+        assert selection(s) == (4, 7)
+        update(mut s, .Script(.Point(5, 3, false), 0, 12), mut cmds)
+        assert selection(s) == (0, 7)
+        update(mut s, .Script(.Move(.Left, false), 0, 12), mut cmds)
+        assert s.caret == 0 && s.anchor == 0
+        update(mut s, .Script(.SelectAll, 0, 12), mut cmds)
+        assert selection(s) == (0, 13)
+    }
+}
+
+/// `update` in the shape the headless window wants: it hands the commands back.
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "a click puts the caret under the pointer, on the line and at the letter that was clicked" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        let s = State { text: "aaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbb", caret: 5, anchor: 5 }
+        // A window that is drawn but never shown. The script box's text starts 250 points from the left.
+        let w = ui.Scene.open<Msg>(4096u64, 1080.0, 680.0)
+        let sh = ui.Window.headless(.Dark)
+        w.pending = .Rebuild { cause: .Msg }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        // Press at the left edge of the text, a little lower each time, until
+        // the press lands in the box: that puts the caret at the start.
+        let row: f32 = 0.0
+        for step in 0..50 {
+            let y = 150.0 + step.to_f32() * 8.0
+            if row == 0.0 {
+                w.input_with(mut s, .Down { x: 251.0, y }, draw, on)
+                w.input_with(mut s, .Up { x: 251.0, y }, draw, on)
+                if s.caret == 0 { row = y }
+            }
+        }
+        assert row > 0.0 && s.focused
+        // `row` is within 8 points of the box's top edge. The first line of
+        // text is 18 to 44 points below that edge and the second 44 to 70.
+        let one = row + 22.0
+        let two = row + 48.0
+        // Presses further and further right land on later and later letters,
+        // each inside the first line and not at either end of it.
+        let last = 0
+        for step in 1..5 {
+            let x = 251.0 + step.to_f32() * 25.0
+            w.input_with(mut s, .Down { x, y: one }, draw, on)
+            w.input_with(mut s, .Up { x, y: one }, draw, on)
+            assert s.caret > last && s.caret < 20 && s.anchor == s.caret
+            last = s.caret
+        }
+        // The same distance along, one line lower: the same letter of the second line.
+        w.input_with(mut s, .Down { x: 351.0, y: two }, draw, on)
+        assert s.caret == last + 21 && s.dragging
+        // Still holding, back to the left edge of the first line: everything between is selected.
+        w.input_with(mut s, .Move { x: 251.0, y: one }, draw, on)
+        w.input_with(mut s, .Up { x: 251.0, y: one }, draw, on)
+        assert selection(s) == (0, last + 21) && !s.dragging
+        // Well below the two lines, but still in the box: the end of the script.
+        w.input_with(mut s, .Down { x: 400.0, y: row + 170.0 }, draw, on)
+        assert s.caret == 41 && s.anchor == 41
+    }
+}

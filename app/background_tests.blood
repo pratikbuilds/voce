@@ -1,0 +1,19 @@
+namespace app.background
+
+test "the last line that is not blank" {
+    assert last_line("Installing...\nDownloading the Kokoro model...\n\n") == "Downloading the Kokoro model..."
+    assert last_line("") == ""
+}
+
+test "a job is working until its status file appears, then done or failed" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        assert poll("job") == .Working && said("job") == ""
+        std.sys.write_text("/tmp/voce-job.log", "Downloading the Kokoro model...\n")?
+        assert said("job") == "Downloading the Kokoro model..."
+        std.sys.write_text("/tmp/voce-job.status", "0\n")?
+        assert poll("job") == .Done
+        std.sys.write_text("/tmp/voce-job.status", "1\n")?
+        assert poll("job") == .Failed
+    }
+}

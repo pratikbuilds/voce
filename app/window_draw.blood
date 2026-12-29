@@ -1,0 +1,418 @@
+/// The window's main picture: the sidebar and the script page with its display.
+namespace app.window
+
+priv const SIDEBAR_W: f32 = 216.0
+
+/// Voce's look is a dot display, like the one on a hi-fi or a departure board.
+/// The waveform, the wordmark and the download bar are all drawn with it.
+/// The waveform is `DOT_ROWS` dots high, each `DOT` points across with
+/// `DOT_GAP` points between them.
+priv const DOT_ROWS: u64 = 11
+
+priv const DOT: f32 = 3.0
+
+priv const DOT_GAP: f32 = 2.0
+
+/// How wide the knob on top of the playhead is: as wide as a column.
+priv const KNOB: f32 = 5.0
+
+/// The script's font, and how tall one line of it is drawn.
+priv const SCRIPT_FONT: ui.Font = ui.Font.sized(17.0, ui.FACE_REGULAR)
+
+priv const LINE_H: f32 = 26.0
+
+/// Every ASCII character you can see, in order from the space (number 32) to the tilde (126).
+priv const ASCII: str = " !\"#$$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+/// The width of each ASCII character in `font`: entry 65 is how wide "A" is.
+/// `app.lines` adds these up to find where lines wrap and which letter a
+/// click is nearest. `v.measure_text` remembers its answers, so asking again
+/// every frame costs little.
+priv fn glyph_widths(mut v: ui.View<Msg>, font: ui.Font) -> Vec<f32> {
+    let widths: Vec<f32> = []
+    // The first 32 ASCII numbers are not characters you can see.
+    for _ in 0..32 { widths.push(0.0) }
+    // A space measured alone can come back as nothing, so each character is
+    // measured between two letters and the letters' own width taken off.
+    let pair = v.measure_text("nn", font)
+    for i in 0..ASCII.len() {
+        widths.push(v.measure_text("n${ASCII[i..i + 1]}n", font) - pair)
+    }
+    widths
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let k = app.themes.get(s.theme)
+    let l = look(mut v, k)
+    if s.welcome {
+        draw_welcome(s, mut v, k, l)
+        return
+    }
+    v.row("root", ui.Box { h: .Fill, style: l.canvas }) { mut v =>
+        draw_sidebar(s, mut v, k, l)
+        // The page chosen in the sidebar. Usually the script.
+        v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            match s.page {
+                .Script => draw_script(s, mut v, k, l)
+                .History => draw_history(s, mut v, k, l)
+                .Agents => draw_agents(s, mut v, k, l)
+            }
+        }
+    }
+}
+
+/// The sidebar: the wordmark, every voice grouped by model, the other pages and the themes.
+priv fn draw_sidebar(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look) {
+    let t = palette(k)
+    let ids = app.voices.ids()
+    let in_accent = v.style(ui.Style { color: .Some(t.muted) })
+    let quiet = v.style(ui.Style { color: .Some(t.subtle) })
+    // The sidebar runs edge to edge down the left side, so the window's three
+    // round buttons sit inside it. Its top padding leaves room for them.
+    let sidebar = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000u32, 0.20)), pad: ui.Insets { left: 10.0, top: 50.0, right: 10.0, bottom: 10.0 } })
+    let rule = v.style(ui.Style { bg: .Some(t.border) })
+    // A voice's row comes in two looks, chosen and not. `animate` makes the
+    // highlight fade between rows instead of jumping.
+    let row = ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 9.0, corners: .Squircle, animate: true }
+    let row_on = v.style(ui.Style { bg: .Some(t.accent), ..row })
+    let row_off = v.style(ui.Style { hover_bg: .Some(t.border), ..row })
+    let name_on = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.bg) })
+    let name_off = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text) })
+    let note_on = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(t.bg) })
+    let note_off = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(t.subtle) })
+    // The round spot behind a voice's sample button, seen under the pointer.
+    let hear = v.style(ui.Style { radius: 10.0, corners: .Capsule, hover_bg: .Some(ui.Color.from_rgb(k.text, 0.22)), pressed_opacity: .Some(0.6) })
+
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR_W), h: .Fill, gap: 6.0, style: sidebar }) { mut v =>
+        v.row("brand", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+            wordmark(mut v, k, 2.5, 1.5, false)
+        }
+        v.scroll("voices", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            for i in 0..ids.len() {
+                if group_starting_at(i) is .Some(group) {
+                    // A group's heading says whether its model is on this Mac.
+                    let here = installed(s, ids[i])
+                    v.row_ix(1000 + i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, top: if i == 0 { 2.0 } else { 14.0 }, right: 10.0, bottom: 4.0 } }) { mut v =>
+                        v.text("g", group, l.label)
+                        v.space()
+                        icon(mut v, "state", if here { "checkmark.circle.fill" } else { "arrow.down.circle" }, 12.0, if here { quiet } else { in_accent })
+                    }
+                }
+                let (row, name, note) = if i == s.voice { (row_on, name_on, note_on) } else { (row_off, name_off, note_off) }
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: row }) { mut v =>
+                    v.on_click(.Voice(i))
+                    v.text("name", voice_name(ids[i]), name)
+                    v.space()
+                    v.text("note", voice_note(ids[i]).upper(), note)
+                    // Hear the voice before choosing it. Its click is its own, not the row's.
+                    if installed(s, ids[i]) {
+                        v.row("hear", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: hear }) { mut v =>
+                            v.on_click(.Preview(i))
+                            // Three dots while a Caramel-2 sample is being made.
+                            icon(mut v, "icon", if s.sampling == .Some(i) { "ellipsis" } else { "speaker.wave.2.fill" }, 10.0, note)
+                        }
+                    }
+                }
+            }
+        }
+        // The other two pages, one above the other, under a thin line.
+        v.row("rule", ui.Box { h: .Fixed(1.0), style: rule }) { mut _v => }
+        v.col("pages", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            nav(mut v, k, "history", "clock.arrow.circlepath", "History", s.page == .History, .Go(.History))
+            nav(mut v, k, "agents", "terminal.fill", "Agents", s.page == .Agents, .Go(.Agents))
+        }
+        // The themes, each shown as a dot of its accent. The chosen one has a ring.
+        v.row("themes", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 10.0, top: 10.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+            for i in 0..app.themes.COUNT {
+                let chosen = i == s.theme
+                let swatch = v.style(ui.Style {
+                    radius: 7.0, corners: .Capsule, bg: .Some(ui.Color.from_rgb(app.themes.get(i).accent, 1.0))
+                    border_w: 2.0, border: .Some(if chosen { t.text } else { ui.Color.from_rgb(k.canvas, 0.0) })
+                    animate: true
+                })
+                v.row_ix(i, ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: swatch }) { mut v => v.on_click(.Theme(i)) }
+            }
+        }
+    }
+}
+
+/// The script page: the display, the script box, and the settings and actions under it.
+priv fn draw_script(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look) {
+    let t = palette(k)
+    let voice = app.voices.ids()[s.voice]
+    let caramel = app.voices.is_caramel(voice)
+    let model: app.install.Model = if caramel { .Caramel } else { .Kokoro }
+    let ready = installed(s, voice)
+    // Text styles. Small labels are in capitals in the fixed-width face, like
+    // the lettering on equipment; everything you read at length is in the system face.
+    let script = v.style(ui.Style { font: SCRIPT_FONT, color: .Some(t.text) })
+    let hint = v.style(ui.Style { font: SCRIPT_FONT, color: .Some(t.subtle) })
+    // The bar that shows where the next key press will land.
+    let caret = v.style(ui.Style { bg: .Some(t.accent), radius: 1.0 })
+    // Behind selected text: a wash of the accent.
+    let wash = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.accent, 0.32)) })
+    // The display: the dark panel that holds the voice's name and the dots.
+    let display = v.style(ui.Style { radius: 18.0, corners: .Squircle, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.34)), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(18.0) })
+    // The page the script is written on. Its edge lights up while it has the keyboard.
+    let page = v.style(ui.Style {
+        radius: 18.0, corners: .Squircle, pad: ui.Insets.all(PAGE_PAD), clip_children: true
+        border_w: 1.0, border: .Some(if s.focused { t.muted } else { t.border })
+        animate: true
+    })
+    // A row of choices sits in one track, like a switch with several positions.
+    let track = v.style(ui.Style { radius: 16.0, corners: .Capsule, bg: .Some(t.border), pad: ui.Insets.all(3.0) })
+
+    // The display. It is always there: a flat line of dots when there
+    // is nothing to show, the recording's shape once there is one.
+    v.col("display", ui.Box { gap: 16.0, style: display }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("who", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                v.text("name", voice_name(voice), l.title)
+                let kind = "${voice_note(voice)} · ${accent_of(voice)} · ${app.install.name(model)}"
+                v.text("kind", kind.upper(), l.reading)
+            }
+            v.space()
+            // A lamp and a word for what the display is doing.
+            let live = s.busy || s.playing || s.installing is .Some(_)
+            let lamp = v.style(ui.Style { radius: 3.0, corners: .Capsule, bg: .Some(if live { t.accent } else { t.subtle }), animate: true })
+            v.row("state", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                v.row("lamp", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: lamp }) { mut _v => }
+                v.text("word", state_word(s, ready), l.reading)
+            }
+        }
+
+        // The recording as a grid of dots, `DOT_ROWS` high and as many columns as
+        // fit across the display. `s.wave` holds `WAVE_RES` loudness values for a
+        // whole recording, so column `i` reads the value the same share of the way along.
+        // A column lights its middle dot and more either side the louder that
+        // moment is. Every dot is its own small box, and `animate` makes a dot
+        // fade when its style changes, so the playhead glides instead of jumping.
+        let columns = std.num.max(((v.width() - SIDEBAR_W - 68.0 + DOT_GAP) / (DOT + DOT_GAP)).to_u64(), 8)
+        let dot = ui.Style { radius: DOT / 2.0, corners: .Capsule, animate: true }
+        let unlit = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.text, 0.07)), ..dot })
+        // The flat line: nothing spoken here yet.
+        let idle = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.accent, 0.45)), ..dot })
+        let waiting = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.accent, 0.35)), ..dot })
+        let played = v.style(ui.Style { bg: .Some(t.accent), ..dot })
+        // The playhead: a line down the whole picture with a knob on top, as in
+        // a video editor. It is there whenever there is a recording, playing or not.
+        let knob = v.style(ui.Style { radius: KNOB / 2.0, corners: .Capsule, bg: .Some(t.text) })
+        let line = v.style(ui.Style { radius: 1.0, bg: .Some(t.text) })
+        let can_seek = !s.busy && !s.result.is_empty()
+        // Part way through: playing, or paused somewhere after the start.
+        let started = s.playing || s.play_pos > 0.0
+        // The column the playhead is on. `columns` is past the last one: no playhead.
+        let head = if can_seek { std.num.min((s.play_pos * columns.to_f32()).to_u64(), columns - 1) } else { columns }
+        let middle = DOT_ROWS / 2
+        // The height of the dots, which the playhead's line has to match.
+        let tall = DOT_ROWS.to_f32() * (DOT + DOT_GAP)
+        v.row("wave", ui.Box { w: .Hug }) { mut v =>
+            for i in 0..columns {
+                let at = i * WAVE_RES / columns
+                let spoken = at < s.wave.len()
+                // How many dots above and below the middle one are lit.
+                let reach = if spoken { (s.wave[at] * middle.to_f32() + 0.5).to_u64() } else { 0 }
+                // A column is as wide as a dot and the gap after it, so a click
+                // anywhere along the picture lands on one. Clicking plays from there.
+                if i == head {
+                    v.col_ix(i, ui.Box { w: .Fixed(DOT + DOT_GAP), align: .Center }) { mut v =>
+                        v.on_click(.Seek(i * 1000 / columns))
+                        v.row("knob", ui.Box { w: .Fixed(KNOB), h: .Fixed(KNOB), style: knob }) { mut _v => }
+                        v.row("line", ui.Box { w: .Fixed(2.0), h: .Fixed(tall), style: line }) { mut _v => }
+                    }
+                } else {
+                    v.col_ix(i, ui.Box { w: .Fixed(DOT + DOT_GAP), gap: DOT_GAP }) { mut v =>
+                        if can_seek { v.on_click(.Seek(i * 1000 / columns)) }
+                        // Room above the dots for the playhead's knob.
+                        v.row("room", ui.Box { h: .Fixed(KNOB - DOT_GAP) }) { mut _v => }
+                        for row in 0..DOT_ROWS {
+                            let away = if row > middle { row - middle } else { middle - row }
+                            // Dots after the playhead are dimmer once playback has begun.
+                            let style = if away > reach { unlit } else if !spoken { idle } else if i > head && started { waiting } else { played }
+                            pixel(mut v, row, DOT, style)
+                        }
+                    }
+                }
+            }
+        }
+
+        v.row("transport", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            // One round button: it plays, and while something is sounding or being made it stops.
+            let made = !s.busy && !s.result.is_empty()
+            button(mut v, k, "back", "gobackward.5", "", .Plain, made, .Back)
+            if s.busy {
+                button(mut v, k, "stop", "stop.fill", "", .Main, true, .Stop)
+            } else if s.playing {
+                button(mut v, k, "pause", "pause.fill", "", .Main, true, .Stop)
+            } else {
+                button(mut v, k, "play", "play.fill", "", .Main, made, .Play)
+            }
+            button(mut v, k, "forward", "goforward.5", "", .Plain, made, .Forward)
+            // Where playback is and how long the recording lasts, or how far the job has got.
+            let time = if s.busy { "${s.done} OF ${s.total}" } else { "${clock(s.play_pos.to_f64() * s.result_seconds)} / ${clock(s.result_seconds)}" }
+            v.text("time", time, l.reading)
+            v.space()
+            // The model's facts, read off like a spec plate.
+            let facts = if caramel { CARAMEL_FACTS } else { KOKORO_FACTS }
+            v.text("facts", "${facts[0]} · ${facts[1]} · ${facts[2]} · ${facts[3]}".upper(), l.label)
+            // Two ways to keep it: WAV is exact, M4A is about a tenth of the size.
+            if made {
+                button(mut v, k, "wav", "square.and.arrow.down", "WAV", .Plain, true, .Save(false))
+                button(mut v, k, "m4a", "square.and.arrow.down", "M4A", .Plain, true, .Save(true))
+            }
+        }
+    }
+
+    // The script. It is the only text in the window, and the box draws every
+    // line of it itself: `app.lines.wrap` decides where lines break, so the
+    // box always knows which characters are on which line. That is what lets
+    // a click, a drag or the Up key find its place in the script.
+    let widths = glyph_widths(mut v, SCRIPT_FONT)
+    // The room for text: the window less the sidebar, the page's own edges, and a little to spare.
+    let room = std.num.max(v.width() - SIDEBAR_W - 76.0, 80.0)
+    let lines = app.lines.wrap(s.text, widths.view_of(), room)
+    let (from, to) = selection(s)
+    let caret_line = app.lines.line_of(lines.view_of(), s.caret)
+    // The box does its own scrolling, a whole line at a time, so that it can
+    // keep the caret in view: `first` is the line at the top.
+    let first = app.lines.first_shown((s.scroll / LINE_H).to_u64(), caret_line, s.rows, lines.len(), s.follow)
+    v.col("script", ui.Box { h: .Fill, style: page }) { mut v =>
+        if s.text.is_empty() && !s.focused {
+            v.text_box("hint", "Type or paste what ${voice_name(voice)} should say.", .Fill, .Hug, hint)
+        } else {
+            // A line or two more than fit, so a part line shows at the bottom edge; the box clips the rest.
+            for i in first..std.num.min(lines.len(), first + s.rows + 2) {
+                let line = lines[i]
+                // The part of the selection that is on this line, from `a` up to `b`.
+                let a = std.num.max(std.num.min(from, line.end), line.start)
+                let b = std.num.max(std.num.min(to, line.end), line.start)
+                // A line is up to three pieces side by side: before the
+                // selection, the selection, and after it. With nothing
+                // selected the caret stands where the selection would be.
+                v.row_ix(i, ui.Box { h: .Fixed(LINE_H), align: .Center }) { mut v =>
+                    if a > line.start { v.text("before", s.text[line.start..a], script) }
+                    if s.focused && from == to && i == caret_line {
+                        v.row("caret", ui.Box { w: .Fixed(1.5), h: .Fixed(LINE_H - 5.0), style: caret }) { mut _v => }
+                    }
+                    if b > a {
+                        // Text has no background of its own, so the wash is a box around it.
+                        v.row("chosen", ui.Box { w: .Hug, h: .Fill, align: .Center, style: wash }) { mut v => v.text("t", s.text[a..b], script) }
+                    }
+                    if line.end > b { v.text("after", s.text[b..line.end], script) }
+                }
+            }
+        }
+    }
+    let typeset = Typeset { text: s.text.clone(), lines: move lines, widths: move widths, caret: s.caret, dragging: s.dragging, first }
+    v.on_input(|move e| typed(typeset, move e))
+
+    // A model that is not on this Mac yet: say what it needs and offer to get it.
+    if !ready {
+        let downloading = s.installing is .Some(_)
+        v.col("setup", ui.Box { gap: 10.0, style: l.card }) { mut v =>
+            v.row("words", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.col("t", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text("title", "${app.install.name(model)} is not on this Mac yet", l.strong)
+                    v.text_box("body", if s.install_note.is_empty() { app.install.pitch(model) } else { s.install_note.clone() }, .Fill, .Hug, l.small)
+                }
+                if downloading {
+                    button(mut v, k, "cancel", "xmark", "Cancel", .Plain, true, .CancelInstall)
+                } else {
+                    button(mut v, k, "install", "arrow.down", if s.install_note.is_empty() { "Download" } else { "Try again" }, .Main, true, .Install)
+                }
+            }
+            if downloading && !caramel { progress(mut v, l, s.install_megabytes, 190) }
+        }
+    }
+
+    // Caramel-2 can be told how to say it.
+    if caramel {
+        v.row("tone", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("h", "TONE", .Fixed(52.0), .Hug, l.label)
+            v.row("track", ui.Box { w: .Hug, style: track }) { mut v =>
+                for i in 0..6u64 { segment(mut v, k, app.voices.TONES[i], tone_label(i), i == s.tone, !s.busy, .Tone(i)) }
+            }
+        }
+    }
+
+    // The last row: the engine's other setting, what there is to speak, and the actions.
+    v.row("dock", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        if caramel {
+            v.text_box("h", "TAKES", .Fixed(52.0), .Hug, l.label)
+            v.row("track", ui.Box { w: .Hug, style: track }) { mut v =>
+                for i in 0..3u64 { segment(mut v, k, TAKES_LABELS[i], TAKES_LABELS[i], i == s.takes, !s.busy, .Takes(i)) }
+            }
+        } else {
+            v.text_box("h", "SPEED", .Fixed(52.0), .Hug, l.label)
+            v.row("track", ui.Box { w: .Hug, style: track }) { mut v =>
+                for i in 0..3u64 { segment(mut v, k, SPEED_LABELS[i], SPEED_LABELS[i], i == s.speed, !s.busy, .Speed(i)) }
+            }
+        }
+        v.text_box("status", footline(s), .Fill, .Hug, l.small)
+        button(mut v, k, "paste", "doc.on.clipboard", "Paste", .Plain, !s.busy, .Script(.Paste, (s.scroll / LINE_H).to_u64(), s.rows))
+        button(mut v, k, "clear", "xmark", "Clear", .Plain, !s.busy && !s.text.is_empty(), .Clear)
+        if s.busy {
+            // A quarter circle that turns while the work goes on.
+            let accent = t.accent
+            v.canvas("spinner", ui.Size { w: 18.0, h: 18.0 }, |mut c, _now| {
+                let turn: ui.canvas.Drift = .Spin { rad_per_s: 5.0 }
+                c.arc(ui.canvas.Pt.new(9.0, 9.0), 7.0, 0.0, 4.4, ui.canvas.StrokeStyle { width: 2.0, ink: accent, drift: turn })
+            })
+        } else {
+            button(mut v, k, "generate", "waveform", if s.result.is_empty() { "Generate" } else { "Generate again" }, .Main, ready && s.sampling is .None && !s.text.trim().is_empty(), .Generate)
+        }
+    }
+}
+
+/// The word beside the display's lamp.
+priv fn state_word(s: State, ready: bool) -> str {
+    if s.installing is .Some(_) { "DOWNLOADING" } else if !ready { "NOT ON THIS MAC" } else if s.busy { "GENERATING" } else if s.playing { "PLAYING" } else if !s.result.is_empty() { "RECORDED" } else { "STANDBY" }
+}
+
+/// The small line beside the buttons: what is happening, or how much there is to speak.
+priv fn footline(s: State) -> str {
+    if s.busy || s.status != "Ready." { s.status.clone() } else { s.note.clone() }
+}
+
+/// Seconds as minutes and seconds: 75.2 becomes "1:15".
+priv fn clock(seconds: f64) -> str {
+    let whole = seconds.to_u64()
+    let rest = whole % 60
+    "${whole / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// Each model's facts, shown on the display.
+priv const KOKORO_FACTS: [str; 4] = ["audio.cpp on the GPU", "190 MB", "24 kHz", "15× real time"]
+
+priv const CARAMEL_FACTS: [str; 4] = ["Python and MLX", "2.4 GB", "48 kHz", "1× real time"]
+
+/// The heading shown above voice number `i`, if a group of voices starts there.
+/// The order matches `voices.ids()`: 2 Caramel-2 voices, 20 American, 8 British.
+priv fn group_starting_at(i: u64) -> Option<str> {
+    if i == 0 { .Some("CARAMEL-2") } else if i == 2 { .Some("KOKORO · AMERICAN") } else if i == 22 { .Some("KOKORO · BRITISH") } else { .None }
+}
+
+/// A voice id as a name: "af_heart" becomes "Heart".
+priv fn voice_name(id: str) -> str {
+    if app.voices.is_caramel(id) { return "Caramel" }
+    if id.len() < 4 { return id.clone() }
+    let first: str = id[3..4].clone()
+    let rest: str = id[4..id.len()].clone()
+    "${first.upper()}$rest"
+}
+
+priv fn voice_note(id: str) -> str {
+    if app.voices.gender_of(id) == "male" { "Male" } else { "Female" }
+}
+
+priv fn accent_of(id: str) -> str {
+    if app.voices.language_of(id) == "en-gb" { "British" } else { "American" }
+}
+
+/// A tone as a button label: "thinking" becomes "Thinking".
+priv fn tone_label(i: u64) -> str {
+    let tone = app.voices.TONES[i]
+    let first: str = tone[0..1].clone()
+    let rest: str = tone[1..tone.len()].clone()
+    "${first.upper()}$rest"
+}

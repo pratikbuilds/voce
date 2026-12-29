@@ -1,0 +1,128 @@
+/// Blood bindings for the audio.cpp speech library, through `shim.c`.
+///
+/// Three levels, bottom to top:
+///   1. `Shim`: the raw C functions, declared one-to-one.
+///   2. `raw_load`, `raw_synthesize`, `raw_free`: private wrappers that turn C
+///      status codes and error buffers into Blood failures and owned values.
+///   3. `Tts`: an ordinary Blood service with the same three operations.
+///      Other packages ask for `needs { engine.Tts }`. Blood only lets a
+///      program's `main` hand out a C service, so `main` provides
+///      `Shim` and `Tts.Live` once and everything else stays free of C.
+namespace engine
+
+priv const ERR_BYTES: u64 = 1024
+
+/// The C functions in `shim.c`. A `[u8]` parameter reaches C as (pointer, length).
+/// A `mut` slice is one C may write into.
+pub extern service Shim {
+    fn abi_version() -> u32 = "ts_abi_version"
+    fn load(
+        path: [u8],
+        family: [u8],
+        backend: [u8],
+        threads: u64,
+        mut out_err_len: [u64],
+        mut err: [u8],
+    ) -> u64 = "ts_load"
+    fn synthesize(
+        handle: u64,
+        text: [u8],
+        language: [u8],
+        voice: [u8],
+        speed: [u8],
+        mut out_meta: [u64],
+        mut err: [u8],
+    ) -> i64 = "ts_synthesize"
+    fn copy_samples(handle: u64, mut out: [f32]) -> u64 = "ts_copy_samples"
+    fn free(handle: u64) = "ts_free"
+}
+
+/// Why the engine refused a request, in the library's own words.
+@derive(Show)
+pub struct EngineError { message: str }
+
+/// Sound returned by the engine: interleaved samples between -1 and 1.
+pub struct Audio {
+    samples: Vec<f32>
+    sample_rate: u64
+    channels: u64
+}
+
+/// Seconds of sound in `a`.
+pub fn Audio.seconds(a: Audio) -> f64 {
+    if a.sample_rate == 0 || a.channels == 0 { return 0.0 }
+    a.samples.len().to_f64() / (a.sample_rate * a.channels).to_f64()
+}
+
+/// Text from the first `len` bytes of an error buffer C filled in.
+priv fn error_text(buf: [u8], len: u64) -> str {
+    let n = if len <= buf.len() { len } else { buf.len() }
+    std.text.from_utf8_slice(buf[0..n]) ?? "unknown engine error"
+}
+
+/// The linked library's ABI version as (major, minor, patch).
+pub fn abi_version() -> (u64, u64, u64) needs { Shim } {
+    let v = Shim.abi_version().to_u64()
+    (v / 65536, (v / 256) % 256, v % 256)
+}
+
+/// Loads a model file and returns a handle for `raw_synthesize`. Release it with `raw_free`.
+/// `family` is audio.cpp's model family, such as "kokoro_tts"; `backend` is "metal", "cpu" or "best".
+priv fn raw_load(path: str, family: str, backend: str) -> u64 needs { Shim } fails { EngineError } {
+    let err_len: Vec<u64> = Vec.filled(1, 0)
+    let err: Vec<u8> = Vec.filled(ERR_BYTES, 0)
+    let handle = Shim.load(path, family, backend, 4, mut err_len, mut err)
+    if handle == 0 {
+        fail EngineError { message: error_text(err, err_len[0]) }
+    }
+    handle
+}
+
+/// Speaks `text` and returns the sound. `voice`, `language` and `speed` may be "" for the model's default.
+priv fn raw_synthesize(handle: u64, text: str, language: str, voice: str, speed: str) -> Audio
+    needs { Shim }
+    fails { EngineError }
+{
+    let meta: Vec<u64> = Vec.filled(3, 0)
+    let err: Vec<u8> = Vec.filled(ERR_BYTES, 0)
+    let frames = Shim.synthesize(handle, text, language, voice, speed, mut meta, mut err)
+    if frames < 0 {
+        fail EngineError { message: error_text(err, meta[2]) }
+    }
+    let total = frames.to_u64() * meta[1]
+    let samples: Vec<f32> = Vec.filled(total, 0.0)
+    let copied = Shim.copy_samples(handle, mut samples)
+    if copied != total {
+        fail EngineError { message: "the engine returned fewer samples than it reported" }
+    }
+    Audio { samples: move samples, sample_rate: meta[0], channels: meta[1] }
+}
+
+/// Releases a model loaded with `raw_load`.
+priv fn raw_free(handle: u64) needs { Shim } {
+    Shim.free(handle)
+}
+
+/// Text to speech as an ordinary Blood service. This is what other packages use.
+pub service Tts {
+    /// Loads a model file and returns a handle. Release it with `free`.
+    /// `family` is audio.cpp's model family, such as "kokoro_tts"; `backend` is "metal", "cpu" or "best".
+    fn load(path: str, family: str, backend: str) -> u64 fails { EngineError }
+    /// Speaks `text` and returns the sound. `language`, `voice` and `speed` may be "" for the model's default.
+    fn synthesize(handle: u64, text: str, language: str, voice: str, speed: str) -> Audio fails { EngineError }
+    /// Releases a model.
+    fn free(handle: u64)
+}
+
+/// `Tts` backed by the audio.cpp library.
+pub layer Tts.Live: Tts needs { Shim } {
+    fn load(path: str, family: str, backend: str) -> u64 fails { EngineError } {
+        raw_load(path, family, backend)?
+    }
+    fn synthesize(handle: u64, text: str, language: str, voice: str, speed: str) -> Audio fails { EngineError } {
+        raw_synthesize(handle, text, language, voice, speed)?
+    }
+    fn free(handle: u64) {
+        raw_free(handle)
+    }
+}

@@ -1,0 +1,14 @@
+namespace app.support
+
+test "the folder part of a path" {
+    assert folder_of("/Applications/Voce.app/Contents/MacOS/voce") == "/Applications/Voce.app/Contents/MacOS"
+    assert folder_of("build/voce") == "build"
+    assert folder_of("voce") == "."
+}
+
+test "save makes the folder a file needs" {
+    provide { std.sys.MemFs } {
+        assert save_text("/a/b/c.txt", "hello")
+        assert std.sys.Fs.read_text("/a/b/c.txt")? == "hello"
+    }
+}

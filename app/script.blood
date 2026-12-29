@@ -1,0 +1,47 @@
+/// Splitting a script into pieces small enough for a speech model.
+/// Models make more mistakes on long text, so we speak one or two sentences at a time.
+namespace app.script
+
+/// Splits `text` into chunks of whole sentences, each at most about `max_bytes` long.
+/// A single sentence longer than `max_bytes` is kept whole.
+pub fn split(text: str, max_bytes: u64) -> Vec<str> {
+    let chunks: Vec<str> = []
+    let current = ""
+    for sentence in sentences(text) {
+        if !current.is_empty() && current.len() + 1 + sentence.len() > max_bytes {
+            chunks.push(move current)
+            current = ""
+        }
+        if !current.is_empty() { current.push(" ") }
+        current.push(sentence)
+    }
+    if !current.is_empty() { chunks.push(move current) }
+    chunks
+}
+
+/// Splits `text` after `.`, `!`, `?` and at line breaks. Empty pieces are dropped.
+pub fn sentences(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let n = text.len()
+    for i in 0..n {
+        let b = text.byte(i)
+        let at_break = b == '\n'
+        let at_stop = (b == '.' || b == '!' || b == '?') && (i + 1 == n || is_space(text.byte(i + 1)))
+        if at_break || at_stop {
+            push_trimmed(mut out, text[start..i + 1])
+            start = i + 1
+        }
+    }
+    if start < n { push_trimmed(mut out, text[start..n]) }
+    out
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\n' || b == '\t' || b == '\r'
+}
+
+priv fn push_trimmed(mut out: Vec<str>, piece: str) {
+    let t = piece.trim()
+    if !t.is_empty() { out.push(t.clone()) }
+}

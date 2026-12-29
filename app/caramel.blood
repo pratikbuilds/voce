@@ -1,0 +1,66 @@
+/// Caramel-2: a second, larger speech model.
+///
+/// Caramel-2 is a Python program (it uses Apple's MLX library), so Voce cannot
+/// link it the way it links audio.cpp. Instead Voce runs it as a separate
+/// program, once per chunk of text:
+///
+///     python caramel.py --voice V --tone T -o OUT.wav -- "the text"
+///
+/// and then reads OUT.wav back. Nothing of Caramel-2 is inside Voce; it is
+/// installed by scripts/fetch-caramel.sh.
+namespace app.caramel
+
+/// The folder Caramel-2 is installed in.
+pub fn home() -> str needs { std.sys.Env } {
+    app.support.path("caramel-2/src")
+}
+
+/// The install folder, if everything needed to run Caramel-2 is in it.
+pub fn find() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = home()
+    for file in [".venv/bin/python", "caramel.py", "weights/model.safetensors"] {
+        if !(std.sys.Fs.exists("$dir/$file") ?? false) { return .None }
+    }
+    .Some(dir)
+}
+
+pub fn missing_help() -> str {
+    "Caramel-2 is not installed. Run scripts/fetch-caramel.sh (a 2.4 GB download)."
+}
+
+/// The command line that speaks `text` into the file `out`.
+/// The `--` stops text that starts with a dash from being read as an option.
+pub fn argv(dir: str, text: str, how: app.Delivery, out: str) -> Vec<str> {
+    [
+        "$dir/.venv/bin/python", "$dir/caramel.py",
+        "--voice", how.voice.clone(), "--tone", how.tone.clone(), "--best-of", how.takes.clone(),
+        "-o", out.clone(), "--", text.clone(),
+    ]
+}
+
+/// Speaks `text` and waits for the result. Used by the command line and the MCP server.
+pub fn speak(dir: str, text: str, how: app.Delivery) -> engine.Audio
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { engine.EngineError }
+{
+    let out = scratch_path()
+    if app.run_tool(argv(dir, text, how, out)).is_none() {
+        fail engine.EngineError { message: "Caramel-2 stopped with an error" }
+    }
+    read_result(out)?
+}
+
+/// Reads the WAV file Caramel-2 wrote.
+pub fn read_result(out: str) -> engine.Audio needs { std.sys.Fs } fails { engine.EngineError } {
+    let bytes = std.sys.Fs.read(out) catch {
+        std.sys.IoError { .. } => fail engine.EngineError { message: "Caramel-2 wrote no audio" }
+    }
+    app.wav.decode(bytes) catch {
+        app.wav.BadWav { message } => fail engine.EngineError { message: "Caramel-2 wrote a file Voce cannot read: $message" }
+    }
+}
+
+/// Where one chunk's audio is written before it is read back.
+pub fn scratch_path() -> str needs { std.sys.Env } {
+    app.support.temp("voce-caramel.wav")
+}

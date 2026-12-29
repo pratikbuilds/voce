@@ -1,0 +1,73 @@
+namespace app.lines
+
+/// A table where every character is 10 points wide, so the sums are easy to check.
+priv fn tens() -> Vec<f32> {
+    let w: Vec<f32> = []
+    for _ in 0..128 { w.push(10.0) }
+    w
+}
+
+test "a short script is one line, and an empty one still has a line" {
+    let w = tens()
+    let one = wrap("hello", w.view_of(), 100.0)
+    assert one.len() == 1 && one[0] == (Line { start: 0, end: 5 })
+    assert wrap("", w.view_of(), 100.0).len() == 1
+}
+
+test "a line break ends a line, and a break at the end leaves an empty last line" {
+    let w = tens()
+    let lines = wrap("ab\ncd\n", w.view_of(), 100.0)
+    assert lines.len() == 3
+    assert lines[0] == (Line { start: 0, end: 2 })
+    assert lines[1] == (Line { start: 3, end: 5 })
+    assert lines[2] == (Line { start: 6, end: 6 })
+}
+
+test "a full line breaks after its last space, and a long word is cut" {
+    let w = tens()
+    // 50 points hold five characters.
+    let lines = wrap("aaa bbb ccc", w.view_of(), 50.0)
+    assert lines.len() == 3
+    assert lines[0] == (Line { start: 0, end: 4, soft: true })
+    assert lines[1] == (Line { start: 4, end: 8, soft: true })
+    assert lines[2] == (Line { start: 8, end: 11 })
+    let cut = wrap("abcdefgh", w.view_of(), 50.0)
+    assert cut.len() == 2 && cut[0].end == 5 && cut[1].start == 5
+}
+
+test "a point on a line finds the nearest caret position" {
+    let w = tens()
+    let text = "aaa bbb ccc"
+    let lines = wrap(text, w.view_of(), 50.0)
+    assert pos_at(text, lines[1], w.view_of(), 0.0) == 4
+    assert pos_at(text, lines[1], w.view_of(), 14.0) == 5
+    assert pos_at(text, lines[1], w.view_of(), 16.0) == 6
+    // Far to the right of a full line: before its final space, not on the next line.
+    assert pos_at(text, lines[1], w.view_of(), 500.0) == 7
+    assert pos_at(text, lines[2], w.view_of(), 500.0) == 11
+    assert x_of(text, lines[1], w.view_of(), 6) == 20.0
+}
+
+test "up and down keep the caret's distance from the left" {
+    let w = tens()
+    let text = "aaa bbb ccc"
+    let lines = wrap(text, w.view_of(), 50.0)
+    assert line_of(lines.view_of(), 4) == 1 && line_of(lines.view_of(), 3) == 0
+    assert vertical(text, lines.view_of(), w.view_of(), 1, true) == 5
+    assert vertical(text, lines.view_of(), w.view_of(), 5, true) == 9
+    assert vertical(text, lines.view_of(), w.view_of(), 5, false) == 1
+    assert vertical(text, lines.view_of(), w.view_of(), 1, false) == 0
+    assert vertical(text, lines.view_of(), w.view_of(), 9, true) == 11
+}
+
+test "the box scrolls just far enough to keep the caret's line in it" {
+    // Ten lines fit, of thirty.
+    assert first_shown(0, 5, 10, 30, true) == 0
+    assert first_shown(0, 10, 10, 30, true) == 1
+    assert first_shown(12, 3, 10, 30, true) == 3
+    // Scrolled by hand, the caret is left where it is, even out of sight.
+    assert first_shown(12, 3, 10, 30, false) == 12
+    // Never past the end, and a short script does not scroll at all.
+    assert first_shown(99, 29, 10, 30, false) == 20
+    assert first_shown(4, 2, 10, 6, true) == 0
+}

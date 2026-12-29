@@ -1,0 +1,43 @@
+namespace app.window
+
+/// How long the window takes to work out one frame, without a screen.
+///
+/// `ui.Scene.step_with` runs `draw` and lays the result out, which is the
+/// work this app's own code causes. Putting the pixels on screen is the GPU's
+/// job and is not measured here. The playhead moves a little before each
+/// frame, as it does during playback, so every frame really is redrawn.
+priv fn frame_ms(mut s: State, frames: u64) -> f64 {
+    let w = ui.Scene.open<Msg>(4096u64, 1080.0, 680.0)
+    let sh = ui.Window.headless(.Dark)
+    // Twice first, so one-off set-up is not counted.
+    for _ in 0..2u64 {
+        w.pending = .Rebuild { cause: .Msg }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let began = std.perf.now_ns()
+    for i in 0..frames {
+        s.play_pos = i.to_f32() / frames.to_f32()
+        w.pending = .Rebuild { cause: .Msg }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    (std.perf.now_ns() - began).to_f64() / 1000000.0 / frames.to_f64()
+}
+
+test "speed: a frame of the script page during playback" {
+    let s = State { playing: true, result: "x", result_seconds: 3.5 }
+    for i in 0..WAVE_RES { s.wave.push(((i * 7) % 10).to_f32() / 10.0) }
+    let ms = frame_ms(mut s, 200)
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("SPEED script page, playing: ${app.round2(ms)} ms a frame") }
+    // Playback redraws 25 times a second, so a frame has 40 ms. Stay far inside it.
+    assert ms < 20.0
+}
+
+test "speed: a frame of the History page" {
+    let s = State { page: .History }
+    for i in 0..50u64 {
+        s.history.push(app.history.Entry { when: 0, agent: "claude-code", voice: "af_heart", text: "A sentence that an agent asked for, number $i.", file: "/tmp/a.wav", seconds: 2.5 })
+    }
+    let ms = frame_ms(mut s, 200)
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("SPEED history page, 50 entries: ${app.round2(ms)} ms a frame") }
+    assert ms < 20.0
+}

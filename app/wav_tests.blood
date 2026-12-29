@@ -1,0 +1,56 @@
+namespace app.wav
+
+test "a WAV file is a 44-byte header plus two bytes per sample" {
+    let audio = engine.Audio { samples: [0.0, 1.0, -1.0], sample_rate: 24000, channels: 1 }
+    let bytes = encode(audio)
+    assert bytes.len() == 50
+    assert bytes[0] == 'R' && bytes[8] == 'W'
+    // 24000 little-endian at offset 24
+    assert bytes[24] == 0xC0 && bytes[25] == 0x5D
+}
+
+test "samples are clipped to the 16-bit range" {
+    assert sample_to_pcm16(0.0) == 0
+    assert sample_to_pcm16(2.0) == 32767
+    assert sample_to_pcm16(-2.0) == sample_to_pcm16(-1.0)
+}
+
+test "a file that is encoded and then decoded keeps its format and samples" {
+    let audio = engine.Audio { samples: [0.0, 0.5, -0.5, 1.0, -1.0], sample_rate: 48000, channels: 1 }
+    let back = decode(encode(audio).view_of())?
+    assert back.sample_rate == 48000 && back.channels == 1
+    assert back.samples.len() == 5
+    for i in 0..5u64 {
+        let diff = back.samples[i] - audio.samples[i]
+        assert diff < 0.001 && diff > -0.001
+    }
+}
+
+test "24-bit samples are read with their sign" {
+    // Header for mono, 48 kHz, 24-bit, then two samples: +0.5 (0x400000) and -0.5 (0xC00000).
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_str("RIFF")
+    b.push_u32_le(42)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(48000)
+    b.push_u32_le(144000)
+    b.push_u16_le(3)
+    b.push_u16_le(24)
+    b.push_str("data")
+    b.push_u32_le(6)
+    // Six bytes, written two at a time: 00 00 40, then 00 00 C0.
+    b.push_u16_le(0x0000)
+    b.push_u16_le(0x0040)
+    b.push_u16_le(0xC000)
+    let audio = decode(std.bytes.Bytes.into_vec(move b).view_of())?
+    assert audio.samples.len() == 2
+    assert audio.samples[0] == 0.5 && audio.samples[1] == -0.5
+}
+
+test "bytes that are not a WAV file are refused" {
+    let r = try decode(std.bytes.of_str("not a wav file at all").view_of())
+    assert r.is_err()
+}

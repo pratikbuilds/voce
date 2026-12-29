@@ -1,0 +1,189 @@
+/// What the window does when something happens: `update` takes a message and
+/// changes the state. The script box has its own file, window_script.blood.
+namespace app.window
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    match move msg {
+        .Script(edit, first, rows) => {
+            s.rows = rows
+            // `draw` may have moved the view to follow the caret; take that as the new place.
+            if (s.scroll / LINE_H).to_u64() != first { s.scroll = first.to_f32() * LINE_H }
+            edit_script(mut s, move edit)
+        }
+        .Preview(i) => preview(mut s, i, mut cmds)
+        .SampleStep => sample_step(mut s, mut cmds)
+        .Reuse(i) => {
+            if i < s.history.len() && !s.busy {
+                remember(mut s)
+                // Go back to the voice it was spoken in, if that voice still exists.
+                let ids = app.voices.ids()
+                for n in 0..ids.len() { if ids[n] == s.history[i].voice { s.voice = n } }
+                let text = s.history[i].text.clone()
+                let end = text.len()
+                edit(mut s, move text, end)
+                s.page = .Script
+            }
+        }
+        .Connect => {
+            // A login shell, so that `claude` is found the way it is in a terminal.
+            let line = app.agents.claude_command(s.binary)
+            s.connect_note = match app.run_tool(["/bin/zsh", "-lc", line]) {
+                .Some(out) => if out.status == (.Code { code: 0 }) { "Connected. Start a new Claude Code session and ask it to speak." } else { "Claude Code did not accept that. It may already be connected: run `claude mcp list` to see." }
+                .None => "Could not run it. Copy the line into a terminal instead."
+            }
+        }
+        .Focus(on) => s.focused = on
+        .Voice(i) => {
+            s.page = .Script
+            s.voice = i
+            s.result = ""
+            // The two engines take chunks of different sizes, so the note changes.
+            refresh_note(mut s)
+        }
+        .Speed(i) => {
+            s.speed = i
+            s.result = ""
+        }
+        .Tone(i) => {
+            s.tone = i
+            s.result = ""
+        }
+        .Takes(i) => {
+            s.takes = i
+            s.result = ""
+        }
+        .Clear => {
+            remember(mut s)
+            edit(mut s, "", 0)
+            s.status = "Ready."
+        }
+        .Generate => start(mut s, mut cmds)
+        .PlayTick(run) => {
+            if s.playing && run == s.play_run {
+                let elapsed = (std.perf.now_ns() - s.play_started).to_f64() / 1000000000.0
+                if s.result_seconds <= 0.0 || elapsed >= s.result_seconds {
+                    s.playing = false
+                    s.play_pos = 0.0
+                } else {
+                    s.play_pos = (elapsed / s.result_seconds).to_f32()
+                    cmds.after(std.time.millis(40), .PlayTick(run))
+                }
+            }
+        }
+        .Go(page) => {
+            s.page = if s.page == page { .Script } else { page }
+            if s.page == .History {
+                s.history = app.history.load()
+                s.now = app.history.now()
+            }
+        }
+        .Copy(n) => {
+            if copy_text(snippet(s, n)) {
+                s.copied = n
+                cmds.after(std.time.millis(1500), .CopyDone)
+            }
+        }
+        .CopyDone => s.copied = 0
+        .Theme(i) => {
+            s.theme = i
+            app.prefs.set_theme(i)
+        }
+        .Start => {
+            s.welcome = false
+            app.prefs.set_welcomed()
+        }
+        .PlayEntry(i) => {
+            if i < s.history.len() {
+                // The recording's own playhead is not what is sounding any more.
+                s.playing = false
+                let _ = play(s.history[i].file)
+            }
+        }
+        .Stop => {
+            // Stopping playback is a pause: `play_pos` stays, and Play goes on from it.
+            s.playing = false
+            app.background.stop(PLAY)
+            if s.busy {
+                app.background.stop(SPEAK)
+                stop(mut s, "Stopped.")
+            }
+        }
+        .Step => step(mut s, mut cmds)
+        .Play => play_from(mut s, mut cmds, s.play_pos)
+        .Seek(thousandths) => play_from(mut s, mut cmds, thousandths.to_f32() / 1000.0)
+        .Back => skip(mut s, mut cmds, 0.0 - SKIP_SECONDS)
+        .Forward => skip(mut s, mut cmds, SKIP_SECONDS)
+        .Save(m4a) => save(mut s, m4a)
+        .Install => {
+            let caramel = app.voices.is_caramel(app.voices.ids()[s.voice])
+            let model: app.install.Model = if caramel { .Caramel } else { .Kokoro }
+            if s.installing is .None {
+                if app.install.start(model) {
+                    s.installing = .Some(model)
+                    s.install_note = "Starting…"
+                    cmds.after(std.time.millis(500), .InstallStep)
+                } else {
+                    s.install_note = "Could not start the download: the install script is missing."
+                }
+            }
+        }
+        .InstallStep => install_step(mut s, mut cmds)
+        .CancelInstall => {
+            if s.installing is .Some(_) {
+                app.background.stop(app.install.JOB)
+                s.installing = .None
+                s.install_megabytes = 0
+                s.install_note = ""
+            }
+        }
+    }
+}
+
+priv fn refresh_note(mut s: State) {
+    s.note = size_note(s.text, app.chunk_bytes(app.voices.ids()[s.voice]))
+}
+
+/// How much there is to speak, such as "2 chunks · 310 characters · about 21 s".
+priv fn size_note(text: str, chunk_bytes: u64) -> str {
+    let chunks = app.script.split(text, chunk_bytes).len()
+    if chunks == 0 { return "Empty" }
+    let word = if chunks == 1 { "chunk" } else { "chunks" }
+    // Both engines speak roughly 15 characters a second.
+    let seconds = std.num.max(text.len() / 15, 1)
+    "$chunks $word · ${text.len()} characters · about $seconds s"
+}
+
+/// Whether the model behind voice `id` is on this Mac.
+priv fn installed(s: State, id: str) -> bool {
+    if app.voices.is_caramel(id) { s.caramel_installed } else { s.kokoro_installed }
+}
+
+/// Checks on the download every half second until it ends.
+priv fn install_step(mut s: State, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let .Some(model) = s.installing else { return }
+    match app.background.poll(app.install.JOB) {
+        .Working => {
+            let line = app.background.said(app.install.JOB)
+            let megabytes = app.install.megabytes(model)
+            s.install_megabytes = megabytes
+            // Kokoro is one file of a known size. Caramel-2 is many, so only what has arrived is known.
+            let amount = if megabytes == 0 { "" } else if model == .Kokoro { " $megabytes of 190 MB" } else { " $megabytes MB so far" }
+            s.install_note = if line.is_empty() { "Starting…" } else { "$line$amount" }
+            cmds.after(std.time.millis(500), .InstallStep)
+        }
+        .Done => {
+            s.installing = .None
+            s.install_note = ""
+            s.kokoro_installed = app.find_model("").is_some()
+            s.caramel_installed = app.caramel.find().is_some()
+        }
+        .Failed => {
+            s.installing = .None
+            s.install_note = why(app.install.JOB, "The download stopped with an error.")
+        }
+    }
+}

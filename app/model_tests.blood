@@ -1,0 +1,16 @@
+namespace app
+
+test "a model path the user named is never replaced by another one" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("models/Kokoro-82M-GGUF")?
+        std.sys.write_text("models/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", "stand-in")?
+        assert find_model("") == .Some("models/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf")
+        assert find_model("/missing.gguf") == .None
+    }
+}
+
+test "with no model anywhere, none is found" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        assert find_model("") == .None
+    }
+}

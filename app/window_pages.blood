@@ -1,0 +1,161 @@
+/// The window's other pages: Welcome, Agents and History.
+namespace app.window
+
+/// The welcome screen: what Voce is, and the two things to set up.
+priv fn draw_welcome(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look) {
+    let downloading = s.installing is .Some(_)
+    v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, style: l.canvas }) { mut v =>
+        v.col("sheet", ui.Box { w: .Fixed(600.0), gap: 18.0 }) { mut v =>
+            wordmark(mut v, k, 6.0, 3.0, true)
+            v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+                v.text("title", "Voices that never leave your Mac.", l.title)
+                v.text_box("lead", "Voce turns text into speech with models that run on this computer. No account, no cloud, no cost per word. Two things to set up.", .Fill, .Hug, l.lead)
+            }
+
+            // Step 1: the model. Without it nothing can speak.
+            v.col("one", ui.Box { gap: 12.0, style: l.card }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    step_number(mut v, k, 1, s.kokoro_installed)
+                    v.col("t", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("title", "Download a voice model", l.strong)
+                        v.text("facts", "KOKORO-82M · 28 VOICES · 190 MB · 15× REAL TIME", l.reading)
+                    }
+                    if s.kokoro_installed {
+                        v.text("done", "ON THIS MAC", l.reading)
+                    } else if downloading {
+                        button(mut v, k, "cancel", "xmark", "Cancel", .Plain, true, .CancelInstall)
+                    } else {
+                        button(mut v, k, "install", "arrow.down", if s.install_note.is_empty() { "Download" } else { "Try again" }, .Main, true, .Install)
+                    }
+                }
+                if downloading {
+                    progress(mut v, l, s.install_megabytes, 190)
+                    v.text_box("note", s.install_note, .Fill, .Hug, l.small)
+                } else if !s.kokoro_installed {
+                    v.text_box("note", if s.install_note.is_empty() { app.install.pitch(.Kokoro) } else { s.install_note.clone() }, .Fill, .Hug, l.small)
+                }
+            }
+
+            // Step 2: agents. Optional, and also on the Agents page later.
+            v.col("two", ui.Box { gap: 12.0, style: l.card }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    step_number(mut v, k, 2, false)
+                    v.col("t", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("title", "Let your AI agents speak", l.strong)
+                        v.text_box("body", "Optional. Claude Code and other agents can ask Voce for a voiceover. For Claude Code, paste this into a terminal:", .Fill, .Hug, l.small)
+                    }
+                }
+                code_block(mut v, s, l, 1)
+                v.text("more", "Other agents and the skill file are on the Agents page, in the sidebar.", l.small)
+            }
+
+            v.row("go", ui.Box { align: .Center }) { mut v =>
+                v.space()
+                if s.kokoro_installed {
+                    button(mut v, k, "start", "arrow.right", "Start speaking", .Main, true, .Start)
+                } else {
+                    button(mut v, k, "start", "", "Skip for now", .Plain, !downloading, .Start)
+                }
+            }
+        }
+    }
+}
+
+/// A step's number in a ring, or a tick on the accent once the step is done.
+priv fn step_number(mut v: ui.View<Msg>, k: app.themes.Theme, n: u64, done: bool) {
+    let t = palette(k)
+    let ring = v.style(ui.Style { radius: 13.0, corners: .Capsule, bg: if done { .Some(t.accent) } else { .None }, border_w: 1.0, border: .Some(if done { t.accent } else { t.subtle }), animate: true })
+    let text = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(if done { t.bg } else { t.muted }) })
+    v.col_ix(n, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+        if done { icon(mut v, "tick", "checkmark", 11.0, text) } else { v.text("n", "$n", text) }
+    }
+}
+
+/// The Agents page: how to let an AI agent use Voce.
+priv fn draw_agents(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look) {
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("title", "Agents", l.title)
+        v.text_box("lead", "Claude Code, Cursor and any other MCP client can ask Voce for speech. Whatever they ask for is listed in History, with the agent's name.", .Fill, .Hug, l.lead)
+    }
+    v.scroll("ways", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.col("claude", ui.Box { gap: 8.0, style: l.card }) { mut v =>
+            v.text("h", "CLAUDE CODE", l.label)
+            v.text_box("t", "Connect adds Voce to Claude Code for every project. It runs the line below, which you can also paste into a terminal yourself.", .Fill, .Hug, l.small)
+            code_block(mut v, s, l, 1)
+            v.row("connect", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                button(mut v, k, "go", "link", "Connect to Claude Code", .Main, true, .Connect)
+                v.text_box("note", s.connect_note, .Fill, .Hug, l.small)
+            }
+        }
+        v.col("other", ui.Box { gap: 8.0, style: l.card }) { mut v =>
+            v.text("h", "ANY OTHER MCP CLIENT", l.label)
+            v.text_box("t", "Add this to the client's MCP settings.", .Fill, .Hug, l.small)
+            code_block(mut v, s, l, 2)
+        }
+        v.col("skill", ui.Box { gap: 8.0, style: l.card }) { mut v =>
+            v.text("h", "SKILL", l.label)
+            v.text_box("t", "A short guide that tells an agent when to use Voce and which voice to pick. This line copies it to where Claude Code looks for skills.", .Fill, .Hug, l.small)
+            code_block(mut v, s, l, 3)
+        }
+        v.col("tools", ui.Box { gap: 8.0, style: l.card }) { mut v =>
+            v.text("h", "WHAT AN AGENT CAN DO", l.label)
+            v.row("a", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.text_box("name", "list_voices", .Fixed(96.0), .Hug, l.code)
+                v.text_box("what", "See every voice, with its model, accent and gender.", .Fill, .Hug, l.small)
+            }
+            v.row("b", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.text_box("name", "synthesize", .Fixed(96.0), .Hug, l.code)
+                v.text_box("what", "Speak some text in a chosen voice, speed or tone, and save it as a WAV file.", .Fill, .Hug, l.small)
+            }
+        }
+    }
+}
+
+/// The setup lines the window offers to copy, by number.
+priv fn snippet(s: State, n: u64) -> str {
+    if n == 1 { app.agents.claude_command(s.binary) } else if n == 2 { app.agents.json_config(s.binary) } else { app.agents.skill_command(s.skill_folder) }
+}
+
+/// Setup line `n` in a dark box, with a button that copies it.
+priv fn code_block(mut v: ui.View<Msg>, s: State, l: Look, n: u64) {
+    let k = app.themes.get(s.theme)
+    let t = palette(k)
+    let block = v.style(ui.Style { radius: 10.0, corners: .Squircle, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.35)), border_w: 1.0, border: .Some(t.border), pad: ui.Insets { left: 12.0, top: 8.0, right: 8.0, bottom: 8.0 } })
+    v.row_ix(n, ui.Box { align: .Center, gap: 10.0, style: block }) { mut v =>
+        v.text_box("code", snippet(s, n), .Fill, .Hug, l.code)
+        let done = s.copied == n
+        button(mut v, k, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy" }, .Plain, true, .Copy(n))
+    }
+}
+
+/// The history page: every recording made, newest first, with who asked for it.
+priv fn draw_history(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look) {
+    let t = palette(k)
+    let grey = v.style(ui.Style { color: .Some(t.muted) })
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("title", "History", l.title)
+        v.text("sub", "Everything Voce has spoken, for you and for AI agents that called it.", l.lead)
+    }
+    v.scroll("entries", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        if s.history.is_empty() {
+            v.text("none", "Nothing yet. Recordings appear here as they are made.", l.lead)
+        }
+        for i in 0..s.history.len() {
+            let e = s.history[i]
+            v.col_ix(i, ui.Box { gap: 8.0, style: l.card }) { mut v =>
+                v.row("who", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    // A person for the window, a terminal for an agent.
+                    icon(mut v, "i", if e.agent == "You" { "person.fill" } else { "terminal.fill" }, 12.0, grey)
+                    v.text("agent", e.agent, l.strong)
+                    let meta = "${voice_name(e.voice)} · ${e.seconds} s · ${app.history.ago(s.now, e.when)}"
+                    v.text("meta", meta.upper(), l.reading)
+                    v.space()
+                    button(mut v, k, "reuse", "arrow.uturn.backward", "Use script", .Plain, true, .Reuse(i))
+                    if !e.file.is_empty() { button(mut v, k, "play", "play.fill", "", .Plain, true, .PlayEntry(i)) }
+                }
+                v.text_box("text", e.text, .Fill, .Hug, l.body)
+                if !e.file.is_empty() { v.text_box("file", e.file, .Fill, .Hug, l.reading) }
+            }
+        }
+    }
+}

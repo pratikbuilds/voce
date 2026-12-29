@@ -1,0 +1,138 @@
+/// `voce mcp`: lets an AI agent use Voce as a tool.
+///
+/// MCP (Model Context Protocol) is JSON messages on standard input and output.
+/// The `mcp` package handles the protocol and hands us one event per tool call.
+/// We offer two tools: `list_voices` and `synthesize`.
+namespace app.mcp_server
+
+/// Arguments of the `synthesize` tool, decoded from the agent's JSON.
+@derive(std.Json)
+pub struct SynthesizeArgs {
+    text: str
+    output_path: str
+    voice: Option<str>
+    speed: Option<f64>
+    tone: Option<str>
+}
+
+priv const SYNTHESIZE_SCHEMA: str = r#"{
+  "type": "object",
+  "properties": {
+    "text": { "type": "string", "description": "The words to speak. Any length; it is split into sentences." },
+    "output_path": { "type": "string", "description": "Absolute path of the WAV file to write." },
+    "voice": { "type": "string", "description": "A voice id from list_voices. Default af_heart. Kokoro voices are fast and neutral. The two caramel voices sound more human (they can hesitate and laugh) but take about twice as long as the audio lasts." },
+    "speed": { "type": "number", "description": "Kokoro voices only. 0.5 to 2.0. Default 1.0." },
+    "tone": { "type": "string", "enum": ["normal", "thinking", "happy", "excited", "serious", "shout"], "description": "Caramel voices only. Default normal." }
+  },
+  "required": ["text", "output_path"]
+}"#
+
+priv const NO_ARGS_SCHEMA: str = r#"{"type":"object","properties":{}}"#
+
+/// Serves MCP until the client closes standard input. Returns the process exit status.
+pub fn run() -> u8 needs { engine.Tts, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let catalog = mcp.Catalog.new(
+            tools: [
+                mcp.Tool.new(
+                    "list_voices",
+                    "List the voices available for synthesize, with engine, language and gender.",
+                    mcp.Schema.parse(NO_ARGS_SCHEMA)?,
+                ),
+                mcp.Tool.new(
+                    "synthesize",
+                    "Turn text into speech with a local model and save it as a WAV file. Returns the file path and its length in seconds.",
+                    mcp.Schema.parse(SYNTHESIZE_SCHEMA)?,
+                ),
+            ],
+        )?
+        let session = mcp.Session.new(mcp.Session.Config.new("voce", "0.1.0"), move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        // The Kokoro model is loaded on the first synthesize call and kept for later ones. 0 means not loaded.
+        let model: u64 = 0
+        // The name the agent gave when it connected, such as "claude-code". It goes in the history.
+        let agent = "An agent"
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .Initialized { client, .. } => agent = client.title ?? client.name
+                .CallTool(call) => {
+                    let result = if call.name == "list_voices" {
+                        mcp.Tool.Result.text(std.json.encode(app.voices.all()))
+                    } else if call.name == "synthesize" {
+                        match try call.decode<SynthesizeArgs>() {
+                            .Ok(args) => synthesize(args, mut model, agent),
+                            .Err(bad) => mcp.Tool.Result.error(bad.format()),
+                        }
+                    } else {
+                        mcp.Tool.Result.error("unknown tool ${call.name}")
+                    }
+                    let _ = session.reply_tool(call.id, move result)
+                }
+                _ => ()
+            }
+        }
+        if model != 0 { engine.Tts.free(model) }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("voce mcp: $message")
+            1
+        }
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("voce mcp: $message")
+            1
+        }
+    }
+}
+
+/// Runs one `synthesize` call. Loads the model into `model` if it is not loaded yet.
+priv fn synthesize(args: SynthesizeArgs, mut model: u64, agent: str) -> mcp.Tool.Result
+    needs { engine.Tts, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    let voice = args.voice ?? app.voices.DEFAULT
+    let speed = args.speed ?? 1.0
+    let tone = args.tone ?? "normal"
+    if !app.voices.is_known(voice) {
+        return mcp.Tool.Result.error("unknown voice $voice; call list_voices")
+    }
+    if speed < 0.5 || speed > 2.0 {
+        return mcp.Tool.Result.error("speed must be from 0.5 to 2.0")
+    }
+    if !app.voices.is_tone(tone) {
+        return mcp.Tool.Result.error("unknown tone $tone")
+    }
+    let how = app.Delivery { voice: voice.clone(), speed: "$speed", tone: tone.clone() }
+    let started = std.perf.now_ns()
+    let spoken = if app.voices.is_caramel(voice) {
+        let .Some(dir) = app.caramel.find() else { return mcp.Tool.Result.error(app.caramel.missing_help()) }
+        provide { app.Speaker.Caramel(dir) } {
+            app.narrate_to_file(args.text, how, args.output_path, "") catch {
+                app.SpeakError { message } => return mcp.Tool.Result.error(message)
+            }
+        }
+    } else {
+        if model == 0 {
+            model = app.open_model("") catch {
+                app.SpeakError { message } => return mcp.Tool.Result.error(message)
+            }
+        }
+        provide { app.Speaker.Kokoro(model) } {
+            app.narrate_to_file(args.text, how, args.output_path, "") catch {
+                app.SpeakError { message } => return mcp.Tool.Result.error(message)
+            }
+        }
+    }
+    let result = app.SayResult {
+        file: args.output_path.clone(),
+        voice: voice.clone(),
+        seconds: app.round2(spoken.seconds),
+        sample_rate: spoken.sample_rate,
+        took_seconds: app.round2((std.perf.now_ns() - started).to_f64() / 1000000000.0),
+    }
+    // Keep a note of who asked for what. The window's History page shows these.
+    let _ = app.history.record(app.history.Entry {
+        when: app.history.now(), agent: agent.clone(), voice: voice.clone(), text: args.text.clone(),
+        file: args.output_path.clone(), seconds: result.seconds,
+    })
+    mcp.Tool.Result.text(std.json.encode(result))
+}

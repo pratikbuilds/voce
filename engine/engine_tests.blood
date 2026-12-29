@@ -1,0 +1,16 @@
+namespace engine
+
+test "the linked library has the ABI major version the header was written for" {
+    provide { Shim } {
+        let (major, minor, _) = abi_version()
+        assert major == 0
+        assert minor >= 7
+    }
+}
+
+test "loading a missing model fails with the library's message" {
+    provide { Shim, Tts.Live } {
+        let r = try Tts.load("/nonexistent/model.gguf", "kokoro_tts", "cpu")
+        assert r.is_err()
+    }
+}

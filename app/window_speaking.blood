@@ -1,0 +1,312 @@
+/// Making and playing sound: the Generate job, the playhead, voice samples,
+/// saving, and the small macOS programs (`afplay`, `pbcopy`, `open`) that help.
+///
+/// Speaking and playing both take a while, so neither happens here. They run
+/// as other programs (`app.background`), and timers ask how they are getting on.
+namespace app.window
+
+/// The names the window's background jobs run under; see `app.background`.
+priv const SPEAK: str = "speak"
+
+priv const SAMPLE: str = "sample"
+
+priv const PLAY: str = "play"
+
+/// The folder the speaking program writes its chunks to.
+priv fn job_dir() -> str needs { std.sys.Env } {
+    app.support.temp("voce-job")
+}
+
+/// The command line that speaks as `how` says: this same program, run as
+/// `voce say`. The window never speaks itself. A model takes seconds per
+/// chunk, and the window would be frozen for all of them.
+priv fn say(how: app.Delivery) -> Vec<str> needs { std.sys.Process } {
+    // Each engine refuses the other's settings, so only its own are passed.
+    if app.voices.is_caramel(how.voice) {
+        [app.support.program(), "say", "--voice", how.voice.clone(), "--tone", how.tone.clone(), "--takes", how.takes.clone()]
+    } else {
+        [app.support.program(), "say", "--voice", how.voice.clone(), "--speed", how.speed.clone()]
+    }
+}
+
+/// Begins a job: leaves the script in a file, starts the speaking program on
+/// it and schedules the first `Step`.
+priv fn start(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // One speaking program at a time: a sample being made holds Generate back.
+    if s.busy || s.sampling is .Some(_) { return }
+    let how = delivery(s)
+    let total = app.script.split(s.text, app.chunk_bytes(how.voice)).len()
+    if total == 0 {
+        s.status = "There is no text to speak."
+        return
+    }
+    let dir = job_dir()
+    // Markers left by the last job would look like chunks of this one.
+    for i in 0..s.total { let _: Option<()> = try std.sys.Fs.remove("$dir/${i + 1}.done") }
+    let argv = say(how)
+    for part in ["--file", "$dir/script.txt", "--pieces", dir.clone(), "--out", "$dir/whole.wav"] { argv.push(part.clone()) }
+    if !app.support.save_text("$dir/script.txt", s.text) || !app.background.start(SPEAK, argv) {
+        s.status = "Could not start speaking."
+        return
+    }
+    s.total = total
+    s.done = 0
+    s.recording = engine.Audio { samples: [], sample_rate: 0, channels: 0 }
+    s.wave = []
+    s.result = ""
+    s.play_pos = 0.0
+    s.busy = true
+    s.status = "Speaking 1 of $total…"
+    cmds.after(std.time.millis(120), .Step)
+}
+
+/// Looks at how the job is getting on: takes in any chunks that have been
+/// finished since the last look, then finishes, waits some more, or reports
+/// why the speaking program stopped.
+priv fn step(mut s: State, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    if !s.busy { return }
+    // Ask first, look second. The other way round, a program that ended just
+    // after the look would seem to have ended with chunks missing.
+    let progress = app.background.poll(SPEAK)
+    let dir = job_dir()
+    while s.done < s.total && (std.sys.Fs.exists("$dir/${s.done + 1}.done") ?? false) {
+        let .Some(piece) = app.wav.load("$dir/${s.done + 1}.wav") else {
+            stop(mut s, "Could not read what was spoken.")
+            return
+        }
+        app.append(mut s.recording, piece)
+        s.done += 1
+        // The picture fills from the left: as many bars as the share of chunks spoken.
+        s.wave = app.wave.levels(s.recording.samples.view_of(), WAVE_RES * s.done / s.total)
+    }
+    if s.done >= s.total {
+        finish(mut s, mut cmds)
+    } else if progress == .Working {
+        s.status = "Speaking ${s.done + 1} of ${s.total}…"
+        cmds.after(std.time.millis(120), .Step)
+    } else {
+        stop(mut s, why(SPEAK, "The speech engine stopped early."))
+    }
+}
+
+/// Why job `name` failed: the last thing it printed, without the "voce: "
+/// that the command line puts before its errors, or `otherwise` if it printed nothing.
+priv fn why(name: str, otherwise: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let line = app.background.said(name)
+    if line.is_empty() { otherwise.clone() } else if line.starts_with("voce: ") { line[6..line.len()].clone() } else { line }
+}
+
+/// The voice and settings chosen in the window.
+priv fn delivery(s: State) -> app.Delivery {
+    app.Delivery {
+        voice: app.voices.ids()[s.voice].clone()
+        speed: SPEEDS[s.speed]
+        tone: app.voices.TONES[s.tone]
+        takes: TAKES[s.takes]
+    }
+}
+
+/// Ends a job with a message.
+priv fn stop(mut s: State, move status: str) {
+    s.busy = false
+    s.status = move status
+}
+
+/// How far the skip buttons jump.
+priv const SKIP_SECONDS: f64 = 5.0
+
+/// Plays the finished recording from `pos` of the way through (0 to 1).
+///
+/// `afplay` can only play a file from its start. So to start part way, the
+/// rest of the recording is written to a scratch file and that is played.
+priv fn play_from(mut s: State, mut cmds: ui.Cmds<Msg>, pos: f32) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.result.is_empty() || s.busy { return }
+    // At the very end there is nothing left to play, so start again.
+    let from: f32 = if pos < 0.0 || pos >= 1.0 { 0.0 } else { pos }
+    let file = if from > 0.0 && s.recording.samples.len() > 0 {
+        let rest = engine.Audio {
+            samples: app.wave.tail(s.recording.samples.view_of(), s.recording.channels, from)
+            sample_rate: s.recording.sample_rate
+            channels: s.recording.channels
+        }
+        let scratch = app.support.temp("voce-seek.wav")
+        if !app.support.save(scratch, app.wav.encode(rest)) {
+            s.status = "Could not play the recording."
+            return
+        }
+        scratch
+    } else {
+        s.result.clone()
+    }
+    if !play(file) {
+        s.status = "Could not play the recording."
+        return
+    }
+    // Pretend playback began early enough to be at `from` now. Then
+    // `PlayTick` finds the playhead the same way wherever playback started.
+    let already = (from.to_f64() * s.result_seconds * 1000000000.0).to_u64()
+    s.playing = true
+    s.play_started = std.perf.now_ns() - std.num.min(already, std.perf.now_ns())
+    s.play_pos = from
+    s.play_run += 1
+    cmds.after(std.time.millis(40), .PlayTick(s.play_run))
+}
+
+/// Jumps `seconds` along the recording; a negative number goes back.
+priv fn skip(mut s: State, mut cmds: ui.Cmds<Msg>, seconds: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.result_seconds <= 0.0 { return }
+    let to = s.play_pos.to_f64() + seconds / s.result_seconds
+    // Going back past the start plays from the start; going past the end stops at the end.
+    if to >= 1.0 {
+        s.playing = false
+        s.play_pos = 0.0
+        app.background.stop(PLAY)
+    } else {
+        play_from(mut s, mut cmds, if to < 0.0 { 0.0 } else { to.to_f32() })
+    }
+}
+
+/// Writes the finished recording to the scratch file and plays it.
+priv fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let seconds = app.round2(s.recording.seconds())
+    s.wave = app.wave.levels(s.recording.samples.view_of(), WAVE_RES)
+    // Every recording is kept as its own file, so History can play it again.
+    let when = app.history.now()
+    let path = app.support.path("takes/take-$when.wav")
+    if !app.support.save(path, app.wav.encode(s.recording)) {
+        stop(mut s, "Could not write $path")
+        return
+    }
+    s.result = path.clone()
+    s.result_seconds = seconds
+    let _ = app.history.record(app.history.Entry {
+        when, agent: "You", voice: app.voices.ids()[s.voice].clone(), text: s.text.clone(), file: path.clone(), seconds,
+    })
+    prune_takes()
+    stop(mut s, "Made $seconds s of audio but could not play it.")
+    s.play_pos = 0.0
+    play_from(mut s, mut cmds, 0.0)
+    if s.playing { s.status = "Playing $seconds s. Save it if you like it." }
+}
+
+/// How many recordings are kept for History to play again.
+priv const TAKES_KEPT: u64 = 50
+
+/// Removes all but the newest `TAKES_KEPT` recordings, so they do not pile up for ever.
+priv fn prune_takes() needs { std.sys.Env, std.sys.Process } {
+    // `ls -t` lists newest first; `tail -n +51` is everything from the 51st on.
+    let script = "cd \"$$0\" && ls -t | tail -n +$$1 | while read name; do unlink \"$$name\"; done"
+    let _ = app.run_tool(["/bin/sh", "-c", script, app.support.path("takes"), "${TAKES_KEPT + 1}"])
+}
+
+/// Saves the finished recording into Documents/Voce and shows it in Finder.
+/// It saves what was just heard; nothing is generated again. A WAV file is a
+/// plain copy; an M4A file is made from it by macOS's `afconvert`, and is
+/// about a tenth of the size.
+priv fn save(mut s: State, m4a: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.result.is_empty() { return }
+    let path = next_save_path(if m4a { "m4a" } else { "wav" })
+    let saved = if m4a {
+        app.run_tool(["afconvert", "-f", "m4af", "-d", "aac", s.result.clone(), path.clone()]).is_some()
+    } else {
+        match app.wav.load(s.result) {
+            .Some(audio) => app.support.save(path, app.wav.encode(audio))
+            .None => false
+        }
+    }
+    if !saved {
+        s.status = "Could not save to $path"
+        return
+    }
+    let _ = reveal(path)
+    s.status = "Saved ${s.result_seconds} s to $path"
+}
+
+/// The first unused name of the form ~/Documents/Voce/voce-001.wav, with the
+/// ending `kind`. A number used by either kind of file is skipped, so the WAV
+/// and M4A of different recordings never share a number.
+priv fn next_save_path(kind: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let dir = "$home/Documents/Voce"
+    for n in 1..1000u64 {
+        let digits = if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" }
+        let taken = (std.sys.Fs.exists("$dir/voce-$digits.wav") ?? false) || (std.sys.Fs.exists("$dir/voce-$digits.m4a") ?? false)
+        if !taken { return "$dir/voce-$digits.$kind" }
+    }
+    "$dir/voce-999.$kind"
+}
+
+/// Where voice `id`'s sample is kept.
+priv fn sample_path(id: str) -> str needs { std.sys.Env } {
+    app.support.path("previews/$id.wav")
+}
+
+/// Plays a short sample of voice number `i`. The first time, the sample is
+/// made by the speaking program and kept in a file, and `sample_step` waits
+/// for it; after that the file is just played.
+priv fn preview(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let id = app.voices.ids()[i]
+    if s.busy || s.sampling is .Some(_) || !installed(s, id) { return }
+    let path = sample_path(id)
+    if std.sys.Fs.exists(path) ?? false {
+        play_sample(mut s, id)
+        return
+    }
+    // One take is enough for a Caramel-2 sample, and twice as fast.
+    let argv = say(app.Delivery { voice: id.clone(), takes: "1" })
+    for part in ["--out", path, "Hi, I'm ${voice_name(id)}. This is how I sound."] { argv.push(part.clone()) }
+    if app.background.start(SAMPLE, argv) {
+        s.sampling = .Some(i)
+        s.status = "Making ${voice_name(id)}'s sample. This happens once."
+        cmds.after(std.time.millis(150), .SampleStep)
+    }
+}
+
+/// Looks at how a sample is getting on, until it ends.
+priv fn sample_step(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(i) = s.sampling else { return }
+    match app.background.poll(SAMPLE) {
+        .Working => cmds.after(std.time.millis(150), .SampleStep)
+        .Done => {
+            s.sampling = .None
+            play_sample(mut s, app.voices.ids()[i])
+        }
+        .Failed => {
+            s.sampling = .None
+            s.status = why(SAMPLE, "The sample could not be made.")
+        }
+    }
+}
+
+/// Plays voice `id`'s sample file. It takes over the speaker, so the recording's playhead stops.
+priv fn play_sample(mut s: State, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    s.playing = false
+    s.play_pos = 0.0
+    if play(sample_path(id)) { s.status = "That was ${voice_name(id)}." }
+}
+
+/// Plays a sound file with macOS's `afplay`, without waiting for it. Whatever
+/// Voce was playing before stops, because the new job takes the old one's name.
+/// Returns whether the player could be started.
+priv fn play(path: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    app.background.start(PLAY, ["afplay", path.clone()])
+}
+
+/// Selects the file in Finder. Returns whether Finder could be asked.
+priv fn reveal(path: str) -> bool needs { std.sys.Process } {
+    app.run_tool(["open", "-R", path.clone()]).is_some()
+}
+
+priv fn clipboard() -> Option<str> needs { std.sys.Process } {
+    let .Some(out) = app.run_tool(["pbpaste"]) else { return .None }
+    let text = out.stdout.trim()
+    if text.is_empty() { .None } else { .Some(text.clone()) }
+}
+
+/// The clipboard's text, read with macOS's `pbpaste`.
+/// Puts `text` on the clipboard. `pbcopy` reads it from the pipe.
+priv fn copy_text(text: str) -> bool needs { std.sys.Process } {
+    app.run_tool(["/bin/sh", "-c", "printf %s \"$$0\" | pbcopy", text.clone()]).is_some()
+}

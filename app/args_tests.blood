@@ -1,0 +1,32 @@
+namespace app
+
+test "words become the text and options are read" {
+    let a = parse_say(["--voice", "bm_george", "Hello", "there", "--speed", "1.2", "-o", "x.wav", "--play"])?
+    assert a.text == "Hello there"
+    assert a.voice == "bm_george"
+    assert a.speed == "1.2"
+    assert a.out == "x.wav"
+    assert a.play
+}
+
+test "an unknown voice is refused before any model is loaded" {
+    let r = try parse_say(["--voice", "nobody", "Hi"])
+    assert r.is_err()
+}
+
+test "a speed outside 0.5 to 2.0 is refused" {
+    assert (try parse_say(["--speed", "9", "Hi"])).is_err()
+    assert (try parse_say(["--speed", "fast", "Hi"])).is_err()
+}
+
+test "an option with no value is refused" {
+    assert (try parse_say(["Hi", "--out"])).is_err()
+}
+
+test "tone is accepted for a Caramel-2 voice and refused for a Kokoro voice" {
+    let a = parse_say(["--voice", "caramel-2-male", "--tone", "happy", "Hi"])?
+    assert a.tone == "happy"
+    assert (try parse_say(["--tone", "happy", "Hi"])).is_err()
+    assert (try parse_say(["--voice", "caramel-2-male", "--tone", "sleepy", "Hi"])).is_err()
+    assert (try parse_say(["--voice", "caramel-2-male", "--speed", "1.2", "Hi"])).is_err()
+}

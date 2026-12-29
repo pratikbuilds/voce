@@ -1,0 +1,25 @@
+namespace app.wave
+
+test "each bar is the average loudness of its stretch, and the loudest bar is 1" {
+    let samples: Vec<f32> = [0.0, 0.5, -0.5, -0.5, 0.0, 0.0]
+    let bars = levels(samples.view_of(), 3)
+    assert bars.len() == 3
+    assert bars[0] == 0.5 && bars[1] == 1.0 && bars[2] == 0.0
+}
+
+test "silence and nothing at all give flat or no bars" {
+    let quiet: Vec<f32> = [0.0, 0.0]
+    assert levels(quiet.view_of(), 2)[0] == 0.0
+    let none: Vec<f32> = []
+    assert levels(none.view_of(), 4).len() == 0
+}
+
+test "the tail starts part way through, on a whole frame" {
+    let samples: Vec<f32> = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+    assert tail(samples.view_of(), 1, 0.5).len() == 4
+    assert tail(samples.view_of(), 1, 0.5)[0] == 0.5
+    // Two channels: 4 frames, and a quarter of the way is frame 1, sample 2.
+    assert tail(samples.view_of(), 2, 0.25)[0] == 0.3
+    assert tail(samples.view_of(), 1, 0.0).len() == 8
+    assert tail(samples.view_of(), 1, 1.0).len() == 0
+}

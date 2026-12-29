@@ -1,0 +1,13 @@
+/// `app`: the Voce program. One binary with three faces: a command line, a window and an MCP server.
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "engine", caps: [], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,6 @@
+namespace app.install
+
+test "the size of a folder is read from what du prints" {
+    assert megabytes_in("812\t/Users/me/Library/Application Support/Voce/caramel-2\n") == 812
+    assert megabytes_in("") == 0
+}

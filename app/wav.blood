@@ -1,0 +1,109 @@
+/// WAV files: writing them, and reading the ones Caramel-2 writes.
+/// A WAV file is a short header followed by raw samples.
+namespace app.wav
+
+/// Encodes `audio` as a 16-bit PCM WAV file and returns the file's bytes.
+pub fn encode(audio: engine.Audio) -> Vec<u8> {
+    let data_bytes = audio.samples.len() * 2
+    let channels = audio.channels
+    let rate = audio.sample_rate
+    let out = std.bytes.Bytes.with_capacity(44 + data_bytes)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + data_bytes).to_u32())
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(channels.to_u16())
+    out.push_u32_le(rate.to_u32())
+    out.push_u32_le((rate * channels * 2).to_u32())
+    out.push_u16_le((channels * 2).to_u16())
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data_bytes.to_u32())
+    for s in audio.samples {
+        out.push_u16_le(sample_to_pcm16(s))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Maps a sample in [-1, 1] to a signed 16-bit value, stored in a `u16` for writing.
+/// Out-of-range input is clipped.
+pub fn sample_to_pcm16(s: f32) -> u16 {
+    let clipped = if s > 1.0 { 1.0 } else if s < -1.0 { -1.0 } else { s }
+    (clipped * 32767.0).to_i16().to_u16()
+}
+
+/// The bytes are not a WAV file this app can read.
+@derive(Show)
+pub struct BadWav { message: str }
+
+/// Reads a 16-bit or 24-bit PCM WAV file.
+///
+/// After the 12-byte "RIFF....WAVE" start, a WAV file is a list of chunks. Each
+/// chunk is a 4-letter name, a 4-byte length, then that many bytes. "fmt " holds
+/// the format and "data" holds the samples; any other chunk is skipped.
+pub fn decode(bytes: [u8]) -> engine.Audio fails { BadWav } {
+    if bytes.len() < 12 || !named(bytes, 0, "RIFF") || !named(bytes, 8, "WAVE") {
+        fail BadWav { message: "it does not start with RIFF and WAVE" }
+    }
+    let audio = engine.Audio { samples: [], sample_rate: 0, channels: 0 }
+    let bits: u64 = 0
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let size = u32_le(bytes, at + 4)
+        let body = at + 8
+        if body + size > bytes.len() { fail BadWav { message: "a chunk runs past the end of the file" } }
+        if named(bytes, at, "fmt ") {
+            if size < 16 { fail BadWav { message: "the format chunk is too short" } }
+            if u16_le(bytes, body) != 1 { fail BadWav { message: "the samples are not plain PCM" } }
+            audio.channels = u16_le(bytes, body + 2)
+            audio.sample_rate = u32_le(bytes, body + 4)
+            bits = u16_le(bytes, body + 14)
+        } else if named(bytes, at, "data") {
+            if bits != 16 && bits != 24 { fail BadWav { message: "only 16-bit and 24-bit files are supported" } }
+            let width = bits / 8
+            let i = body
+            while i + width <= body + size {
+                audio.samples.push(pcm_to_sample(bytes, i, width))
+                i += width
+            }
+            return audio
+        }
+        // Chunks are padded to an even length.
+        at = body + size + size % 2
+    }
+    fail BadWav { message: "it has no data chunk" }
+}
+
+/// The sample stored in `width` bytes at `at`, low byte first, as a number in [-1, 1].
+priv fn pcm_to_sample(bytes: [u8], at: u64, width: u64) -> f32 {
+    let value: i64 = 0
+    for k in 0..width { value += bytes[at + k].to_i64() << (8 * k).to_i64() }
+    // The top bit is the sign. `half` is the first value that means "negative".
+    let half: i64 = 1 << (8 * width - 1).to_i64()
+    if value >= half { value -= half * 2 }
+    value.to_f32() / half.to_f32()
+}
+
+/// Whether the four bytes at `at` spell `name`.
+priv fn named(bytes: [u8], at: u64, name: str) -> bool {
+    for k in 0..4u64 { if bytes[at + k] != name.byte(k) { return false } }
+    true
+}
+
+priv fn u16_le(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() + bytes[at + 1].to_u64() * 256
+}
+
+priv fn u32_le(bytes: [u8], at: u64) -> u64 {
+    u16_le(bytes, at) + u16_le(bytes, at + 2) * 65536
+}
+
+/// Reads the WAV file at `path`, or `.None` if it is missing or not a WAV file Voce can read.
+pub fn load(path: str) -> Option<engine.Audio> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(found) = bytes else { return .None }
+    let audio: Option<engine.Audio> = try decode(found.view_of())
+    audio
+}

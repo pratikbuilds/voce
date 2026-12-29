@@ -1,0 +1,21 @@
+namespace app.script
+
+test "sentences split after stops and at line breaks" {
+    let s = sentences("Hello there. How are you?\nFine!  Version 2.5 is out")
+    assert s.len() == 4
+    assert s[0] == "Hello there."
+    assert s[1] == "How are you?"
+    assert s[2] == "Fine!"
+    assert s[3] == "Version 2.5 is out"
+}
+
+test "chunks hold whole sentences up to the limit" {
+    let c = split("One two. Three four. Five six.", 20)
+    assert c.len() == 2
+    assert c[0] == "One two. Three four."
+    assert c[1] == "Five six."
+}
+
+test "blank text gives no chunks" {
+    assert split("  \n ", 100).len() == 0
+}

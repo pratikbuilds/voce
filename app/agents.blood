@@ -1,0 +1,39 @@
+/// What an AI agent needs to be told so that it can use Voce.
+///
+/// Voce has two doors for agents. The MCP server (`voce mcp`) gives an agent
+/// two tools, and the skill file tells it when to reach for them. Neither
+/// works until the agent's own settings point at this program, so the window
+/// shows the lines to paste. This file builds those lines.
+namespace app.agents
+
+/// This program's full path. `arg0` is how it was started, which can be a
+/// relative path such as "./build/voce"; `folder` is where it was started from.
+pub fn binary(arg0: str, folder: str) -> str {
+    if arg0.starts_with("/") { return arg0.clone() }
+    let tail: str = if arg0.starts_with("./") { arg0[2..arg0.len()].clone() } else { arg0.clone() }
+    "$folder/$tail"
+}
+
+/// Where the skill folder is: Contents/Resources/skills/voce inside Voce.app,
+/// or skills/voce in a checkout, where the program is in build/.
+pub fn skill_folder(binary: str) -> str needs { std.sys.Fs } {
+    // The folder above the one the program is in: Contents/ in the app, the checkout otherwise.
+    let above = app.support.folder_of(app.support.folder_of(binary))
+    let bundled = "$above/Resources/skills/voce"
+    if std.sys.Fs.exists(bundled) ?? false { bundled } else { "$above/skills/voce" }
+}
+
+/// The terminal line that adds Voce to Claude Code for every project.
+pub fn claude_command(binary: str) -> str {
+    "claude mcp add --scope user voce -- \"$binary\" mcp"
+}
+
+/// The settings other MCP clients (Cursor, Claude Desktop and so on) ask for.
+pub fn json_config(binary: str) -> str {
+    "{ \"mcpServers\": { \"voce\": { \"command\": \"$binary\", \"args\": [\"mcp\"] } } }"
+}
+
+/// The terminal line that copies the skill to where Claude Code looks for skills.
+pub fn skill_command(skill_folder: str) -> str {
+    "mkdir -p ~/.claude/skills && cp -R \"$skill_folder\" ~/.claude/skills/"
+}

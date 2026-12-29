@@ -1,0 +1,336 @@
+/// The Voce window.
+///
+/// `ui` apps have three parts:
+///   `State`: everything the window remembers.
+///   `draw`:  turns the state into a picture. It runs again whenever the state changes.
+///   `update`: receives a `Msg` (a click, typed text, a timer) and changes the state.
+///
+/// Speaking a long script takes time, and `update` runs on the window's own
+/// thread. So instead of speaking everything in one go, each `Step` message
+/// speaks one chunk and then asks for another `Step`. The window redraws in
+/// between, which is how the progress line moves.
+namespace app.window
+
+priv const SPEEDS: [str; 3] = ["0.8", "1.0", "1.2"]
+
+priv const SPEED_LABELS: [str; 3] = ["Slower", "Normal", "Faster"]
+
+/// Takes Caramel-2 makes of each chunk, and what the window calls each choice.
+priv const TAKES: [str; 3] = ["1", "2", "4"]
+
+priv const TAKES_LABELS: [str; 3] = ["Fast", "Balanced", "Best"]
+
+/// How many loudness values are kept for a whole recording. The picture has
+/// fewer columns than this, however wide the window is.
+priv const WAVE_RES: u64 = 240
+
+/// What the right-hand side of the window is showing.
+@derive(Copy, Eq)
+pub enum Page {
+    Script
+    History
+    Agents
+}
+
+/// Something done in the script box, by key or mouse.
+pub enum Edit {
+    /// Text was typed; it replaces the selection, or goes in at the caret.
+    Type(str)
+    /// Backspace or Delete: remove the selection, or if there is none, what
+    /// lies between the caret and where this motion would take it.
+    EraseTo(app.typing.Motion)
+    /// An arrow key, Home or End: move the caret. With Shift (`true`) the
+    /// selection's other end stays where it is, so the selection grows or shrinks.
+    Move(app.typing.Motion, bool)
+    /// Put the caret at this place in the script: Up, Down, and dragging.
+    /// `true` keeps the selection's other end, as for `Move`.
+    Place(u64, bool)
+    /// The mouse went down at this place. The second number is which click in
+    /// a row it is: two selects the word, three the paragraph. `true` is Shift.
+    Point(u64, u64, bool)
+    /// The mouse came up: a drag, if there was one, is over.
+    Release
+    /// Cmd+A, Cmd+C, Cmd+X and Cmd+V.
+    SelectAll
+    CopySelection
+    Cut
+    Paste
+    /// Cmd+Z: take back the last change. Cmd+Shift+Z: bring it back.
+    Undo
+    Redo
+    /// The wheel or trackpad: move the view this many points down (up if
+    /// negative). The second number is the furthest line the top can go to.
+    Scroll(f32, u64)
+}
+
+pub enum Msg {
+    /// Something was done in the script box. The two numbers are the first
+    /// line the box was showing at the time and how many lines fit in it,
+    /// which only the drawn box knows; `update` keeps them for scrolling.
+    Script(Edit, u64, u64)
+    /// Speak a short sample in voice number this, without touching the script.
+    Preview(u64)
+    /// A Caramel-2 sample is being made: see whether it is ready.
+    SampleStep
+    /// Put history entry number this back in the script box, with its voice.
+    Reuse(u64)
+    /// Add Voce to Claude Code by running the line on the Agents page.
+    Connect
+    /// The script box gained (true) or lost (false) the keyboard.
+    Focus(bool)
+    /// A voice row was clicked; the number is its position in `voices.ids()`.
+    Voice(u64)
+    /// A speed segment was clicked; the number is its position in `SPEEDS`.
+    Speed(u64)
+    /// A tone button was clicked; the number is its position in `voices.TONES`.
+    Tone(u64)
+    /// A quality button was clicked; the number is its position in `TAKES`.
+    Takes(u64)
+    /// Empty the script.
+    Clear
+    /// Speak the script, then play it.
+    Generate
+    /// Abandon the job in progress, or stop playback.
+    Stop
+    /// Do the next piece of work for the job in progress.
+    Step
+    /// Play the finished recording, from where it was paused if it was.
+    Play
+    /// A column of the waveform was clicked: play from this many thousandths of the way through.
+    Seek(u64)
+    /// The skip buttons: jump back or forward five seconds.
+    Back
+    Forward
+    /// Save the finished recording to Documents/Voce and show it in Finder:
+    /// as an M4A file if `true`, otherwise as a WAV file.
+    Save(bool)
+    /// Playback is running: move the playhead along the waveform. The number
+    /// says which run of playback the tick belongs to; see `State.play_run`.
+    PlayTick(u64)
+    /// A page's row in the sidebar was clicked. Clicking the page that is showing goes back to the script.
+    Go(Page)
+    /// Put setup line number this on the clipboard (see `snippet`), and a moment later forget that it was.
+    Copy(u64)
+    CopyDone
+    /// Leave the welcome screen.
+    Start
+    /// A theme's dot was clicked; the number is its position in `app.themes`.
+    Theme(u64)
+    /// Play the recording of history entry number this, if its file still exists.
+    PlayEntry(u64)
+    /// Download the model behind the chosen voice.
+    Install
+    /// Look at how the download is getting on.
+    InstallStep
+    /// Stop the download that is running.
+    CancelInstall
+}
+
+/// The script at one moment, for undo and redo.
+pub struct Version {
+    text: str
+    caret: u64
+}
+
+pub struct State {
+    /// Starts with a sample line so the first press of Generate does something.
+    text: str = "Hello. This voice is running entirely on your Mac."
+    /// Where the next key press lands in `text`, in bytes. 50 is the end of the sample line.
+    caret: u64 = 50
+    /// The selection's other end. The selection is the text between `anchor`
+    /// and `caret`; when they are the same place nothing is selected.
+    anchor: u64 = 50
+    /// The mouse is down in the script box, so moving it selects.
+    dragging: bool = false
+    /// How far down the script box is scrolled, in points, and how many lines fit in it.
+    scroll: f32 = 0.0
+    rows: u64 = 12
+    /// Keep the caret's line in view. Set by anything that moves the caret;
+    /// cleared by scrolling, so the view can be moved away from the caret.
+    follow: bool = true
+    /// Earlier versions of the script, oldest first. Cmd+Z takes the last.
+    past: Vec<Version> = []
+    /// Versions that Cmd+Z stepped back from, for Cmd+Shift+Z to bring back.
+    /// Any new change empties it.
+    future: Vec<Version> = []
+    /// The voice whose Caramel-2 sample is being made in the background, if one is.
+    sampling: Option<u64> = .None
+    /// What happened when Connect was pressed on the Agents page, or "".
+    connect_note: str = ""
+    /// Whether the script box has the keyboard. The caret is drawn only when it does.
+    focused: bool = false
+    /// Position in `voices.ids()`. 2 is af_heart, the first Kokoro voice.
+    voice: u64 = 2
+    speed: u64 = 1
+    tone: u64 = 0
+    /// Position in `TAKES`. 1 is "Balanced": two takes.
+    takes: u64 = 1
+    /// Whether each engine's files were found when the window opened.
+    kokoro_installed: bool = false
+    caramel_installed: bool = false
+    /// The model being downloaded, if a download is running.
+    installing: Option<app.install.Model> = .None
+    /// The download's latest progress line, or why it failed. "" before any download.
+    install_note: str = ""
+    /// Caramel-2 is speaking the current chunk in the background.
+    waiting: bool = false
+    status: str = "Ready."
+    /// How much there is to speak, such as "2 chunks · 310 characters · about 21 s".
+    /// It is worked out when the script or the voice changes, not on every frame.
+    note: str = ""
+    /// A job is running.
+    busy: bool = false
+    /// How many chunks the job has, and how many of them are finished.
+    total: u64 = 0
+    done: u64 = 0
+    /// The recording built so far.
+    recording: engine.Audio = engine.Audio { samples: [], sample_rate: 0, channels: 0 }
+    /// The recording so far as loudness values from 0 to 1, for the waveform
+    /// picture: `WAVE_RES` of them for a whole recording, fewer part way through a job.
+    wave: Vec<f32> = []
+    /// Playback is running. `play_started` is the clock reading when it began,
+    /// and `play_pos` how far through it is, from 0 to 1.
+    playing: bool = false
+    play_started: u64 = 0
+    play_pos: f32 = 0.0
+    /// Goes up by one each time playback starts. Each run has its own chain of
+    /// `PlayTick` timers, and a tick from an earlier run is ignored, so seeking
+    /// many times never leaves several chains moving the playhead at once.
+    play_run: u64 = 0
+    page: Page = .Script
+    /// Position in `app.themes`. 0 is Phosphor.
+    theme: u64 = 0
+    /// The welcome screen is showing instead of everything else.
+    welcome: bool = false
+    /// Megabytes of the Kokoro model downloaded so far, for the progress dots.
+    install_megabytes: u64 = 0
+    /// This program's full path and the skill folder's, for the lines agents need.
+    binary: str = "voce"
+    skill_folder: str = "skills/voce"
+    /// Which setup line was just copied, or 0. Its button says "Copied" for a moment.
+    copied: u64 = 0
+    /// The history page's entries, read at the time `now`.
+    history: Vec<app.history.Entry> = []
+    now: i64 = 0
+    /// The finished recording's file, or "" when there is none for the current script and settings.
+    result: str = ""
+    result_seconds: f64 = 0.0
+}
+
+/// Opens the window. `script` is the text to start with; "" starts with a sample line.
+pub fn run(move script: str) -> u8
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    // `ui.app.run` lets `update` use services such as the speech engine.
+    // The closure is written inline because a plain function value cannot carry `needs`.
+    let state = if script.trim().is_empty() { State {} } else { State { text: script.trim(), caret: script.trim().len(), anchor: script.trim().len() } }
+    run_on_glass("Voce", 1080.0, 680.0, move state)
+}
+
+/// The window's backdrop: macOS's own glass, which shows a blur of whatever is
+/// behind the window. Everything `draw` leaves unpainted lets it through.
+priv fn backdrop() -> ui.GlassKnobs {
+    ui.GlassKnobs.glass(.Clear, 26.0)
+}
+
+/// Opens the window and runs it until it is closed.
+///
+/// This is `ui.app.run` from the `ui.app` package, copied here because that
+/// function offers no way to reach the window and turn its glass on. The only
+/// lines added are the three marked "glass". The loop asks the runner what to
+/// do next: `.Draw` means call `draw`, `.On` means a message arrived for `update`.
+priv fn run_on_glass(title: str, w: f32, h: f32, move state: State) -> u8
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = move state
+    s.kokoro_installed = app.find_model("").is_some()
+    s.caramel_installed = app.caramel.find().is_some()
+    // The model is loaded by the first Generate, not here: loading takes a
+    // moment, and the window should be on screen before anything slow happens.
+    s.binary = app.agents.binary(app.support.program(), std.sys.Env.var("PWD") ?? ".")
+    s.skill_folder = app.agents.skill_folder(s.binary)
+    s.theme = app.prefs.theme()
+    refresh_note(mut s)
+    // The welcome screen shows until it has been left once.
+    s.welcome = !app.prefs.welcomed()
+    // For looking at one view without clicking to it: VOCE_DEMO=welcome, agents,
+    // history, editor or player. "player" makes up a waveform, part way through playing.
+    if std.sys.Env.var("VOCE_DEMO") is .Some(view) {
+        s.welcome = view == "welcome"
+        if view == "agents" { s.page = .Agents }
+        if view == "history" {
+            s.page = .History
+            s.history = app.history.load()
+            s.now = app.history.now()
+        }
+        if view == "editor" {
+            // A script of several lines with part of it selected.
+            s.text = "Every morning the lighthouse keeper climbed one hundred and twelve steps to the lamp room. He had done it for thirty years, and his knees had opinions about it.\n\nOn the day the storm came, the sea went flat and silver before noon."
+            s.anchor = 31
+            s.caret = 196
+            refresh_note(mut s)
+        }
+        if view == "player" {
+            // Rises and falls a little like speech does, with a gap between phrases.
+            for i in 0..WAVE_RES { s.wave.push(if i % 40 > 33 { 0.0 } else { ((i * 7) % 10 + (i * 3) % 7).to_f32() / 15.0 }) }
+            s.result = "demo"
+            s.result_seconds = 3.5
+            s.playing = true
+            s.play_pos = 0.4
+        }
+    }
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, title, w, h)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+            // glass
+            let knobs = backdrop()
+            let _ = r.with_window(ui.app.MAIN, |mut win| { let _ = win.set_glass(knobs) })
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    update(mut s, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}

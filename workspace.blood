@@ -1,0 +1,9 @@
+/// Text-to-speech workspace.
+/// `engine` binds the audio.cpp C library; `app` is the program (CLI, window and MCP server).
+Workspace {
+    toolchain: "0.0.25"
+    members: [
+        "engine",
+        "app",
+    ]
+}

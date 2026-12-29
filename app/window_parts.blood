@@ -1,0 +1,204 @@
+/// The pieces every page is built from: colours, shared styles, buttons and dots.
+namespace app.window
+
+/// The window's colours, worked out from a theme's three. Most are the
+/// theme's text colour at some strength, so they lighten whatever is behind them.
+priv fn palette(k: app.themes.Theme) -> ui.Theme {
+    ui.Theme {
+        // The canvas colour, solid: the lettering on anything filled with the accent.
+        bg: ui.Color.from_rgb(k.canvas, 1.0)
+        // A panel floating on the canvas.
+        surface: ui.Color.from_rgb(k.text, 0.06)
+        // Hovered rows, tracks and unselected buttons.
+        border: ui.Color.from_rgb(k.text, 0.10)
+        text: ui.Color.from_rgb(k.text, 0.94)
+        muted: ui.Color.from_rgb(k.text, 0.60)
+        subtle: ui.Color.from_rgb(k.text, 0.38)
+        accent: ui.Color.from_rgb(k.accent, 1.0)
+    }
+}
+
+/// The styles every page uses, made once a frame by `look`, so that a
+/// heading or a card is the same size and colour wherever it appears.
+@derive(Copy)
+priv struct Look {
+    /// A page's or voice's name.
+    title: ui.StyleId
+    /// A card's heading.
+    strong: ui.StyleId
+    /// The sentence under a title.
+    lead: ui.StyleId
+    /// Text that is read at length.
+    body: ui.StyleId
+    /// Supporting words.
+    small: ui.StyleId
+    /// Capitals in the fixed-width face: a heading for a group, and a reading from the display.
+    label: ui.StyleId
+    reading: ui.StyleId
+    /// Something to type or paste.
+    code: ui.StyleId
+    /// A dark panel with a hairline edge.
+    card: ui.StyleId
+    /// The theme's tint, laid over the window's glass. A little of the glass still shows through.
+    canvas: ui.StyleId
+    /// The lit and unlit dots of a progress bar.
+    lit: ui.StyleId
+    unlit: ui.StyleId
+}
+
+priv fn look(mut v: ui.View<Msg>, k: app.themes.Theme) -> Look {
+    let t = palette(k)
+    let dot = ui.Style { radius: 2.0, corners: .Capsule, animate: true }
+    Look {
+        title: v.style(ui.Style { font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+        strong: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+        lead: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+        body: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(t.text) })
+        small: v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+        label: v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(t.subtle) })
+        reading: v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.muted) })
+        code: v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
+        card: v.style(ui.Style { radius: 16.0, corners: .Squircle, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.28)), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(16.0), fade_enter: true })
+        canvas: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.canvas, 0.86)), animate: true })
+        lit: v.style(ui.Style { bg: .Some(t.accent), ..dot })
+        unlit: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(k.text, 0.12)), ..dot })
+    }
+}
+
+/// The letters V, O, C and E, each as 7 rows of 5 dots. '#' is a lit dot.
+priv const WORDMARK: [str; 28] = [
+    "#...#", "#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#..",
+    ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+    ".###.", "#...#", "#....", "#....", "#....", "#...#", ".###.",
+    "#####", "#....", "#....", "####.", "#....", "#....", "#####",
+]
+
+/// One dot: a small round box. The waveform, the wordmark and the progress bar are made of these.
+priv fn pixel(mut v: ui.View<Msg>, ix: u64, size: f32, style: ui.StyleId) {
+    v.row_ix(ix, ui.Box { w: .Fixed(size), h: .Fixed(size), style }) { mut _v => }
+}
+
+/// "VOCE" in dots. `dot` and `gap` set its size. With `bed`, the unlit dots
+/// of each letter's grid show as dark holes, as they do on a real dot display.
+priv fn wordmark(mut v: ui.View<Msg>, k: app.themes.Theme, dot: f32, gap: f32, bed: bool) {
+    let t = palette(k)
+    let lit = v.style(ui.Style { radius: dot / 2.0, corners: .Capsule, bg: .Some(t.accent) })
+    let unlit = v.style(ui.Style { radius: dot / 2.0, corners: .Capsule, bg: if bed { .Some(ui.Color.from_rgb(0x000000u32, 0.30)) } else { .None } })
+    v.row("wordmark", ui.Box { w: .Hug, gap: gap * 2.5 }) { mut v =>
+        for letter in 0..4u64 {
+            v.col_ix(letter, ui.Box { w: .Hug, gap }) { mut v =>
+                for line in 0..7u64 {
+                    let dots = WORDMARK[letter * 7 + line]
+                    v.row_ix(line, ui.Box { w: .Hug, gap }) { mut v =>
+                        for x in 0..5u64 {
+                            let style = if dots.byte(x) == '#' { lit } else { unlit }
+                            pixel(mut v, x, dot, style)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A download's progress as a row of 48 dots, with the numbers after it.
+priv fn progress(mut v: ui.View<Msg>, l: Look, megabytes: u64, of: u64) {
+    v.row("progress", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        v.row("dots", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+            for i in 0..48u64 {
+                pixel(mut v, i, 4.0, if i * of < megabytes * 48 { l.lit } else { l.unlit })
+            }
+        }
+        v.text("numbers", "$megabytes OF $of MB", l.reading)
+    }
+}
+
+/// An SF Symbol, the icon set built into macOS, by its name. It is drawn
+/// `size` points tall in the colour of `style`.
+priv fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, style: ui.StyleId) {
+    v.system_symbol_styled(key, symbol, size + 4.0, size, 0u8, .StyleInk, style)
+}
+
+@derive(Copy)
+priv enum ButtonKind {
+    /// The window's one main action, in the accent colour.
+    Main
+    /// Any other button, in grey.
+    Plain
+}
+
+/// A capsule button with an optional SF Symbol before its label; either may
+/// be "". `Main` is filled with the accent. When `enabled`
+/// is false the button is drawn dimmed and sends nothing.
+///
+/// It is a row holding the icon and the label. The row centres them both
+/// ways, which a plain `v.button_box` does not do.
+priv fn button(mut v: ui.View<Msg>, k: app.themes.Theme, key: str, symbol: str, label: str, kind: ButtonKind, enabled: bool, move msg: Msg) {
+    let t = palette(k)
+    let plain = kind is .Plain
+    let main = kind is .Main
+    let height: f32 = if main { 34.0 } else { 28.0 }
+    let filled = !plain && enabled
+    // A button with only an icon is a circle; one with a label is a capsule.
+    let side: f32 = if label.is_empty() { 0.0 } else if main { 20.0 } else { 14.0 }
+    let shape = v.style(ui.Style {
+        radius: height / 2.0
+        corners: .Capsule
+        pad: ui.Insets.xy(side, 0.0)
+        bg: .Some(if filled { t.accent } else { t.border })
+        hover_bg: if !enabled { .None } else if plain { .Some(ui.Color.from_rgb(k.text, 0.18)) } else { .Some(ui.Color.from_rgb(k.text, 1.0)) }
+        // Dims while held down, and fades between its colours.
+        pressed_opacity: if enabled { .Some(0.7) } else { .None }
+        animate: true
+    })
+    let text = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if plain { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD })
+        color: .Some(if filled { t.bg } else if enabled { t.text } else { t.subtle })
+    })
+    let w: ui.Sizing = if label.is_empty() { .Fixed(height) } else { .Hug }
+    v.row(key, ui.Box { w, h: .Fixed(height), align: .Center, justify: .Center, gap: 6.0, style: shape }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        if !symbol.is_empty() { icon(mut v, "icon", symbol, 12.0, text) }
+        if !label.is_empty() { v.text("label", label, text) }
+    }
+}
+
+/// One position of a row of choices. The chosen one is filled with the accent.
+priv fn segment(mut v: ui.View<Msg>, k: app.themes.Theme, key: str, label: str, chosen: bool, enabled: bool, move msg: Msg) {
+    let t = palette(k)
+    let shape = v.style(ui.Style {
+        radius: 13.0, corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0)
+        bg: if chosen { .Some(t.accent) } else { .None }
+        hover_bg: if chosen || !enabled { .None } else { .Some(t.border) }
+        animate: true
+    })
+    let text = v.style(ui.Style {
+        font: ui.Font.sized(12.0, if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        color: .Some(if chosen { t.bg } else if enabled { t.muted } else { t.subtle })
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, justify: .Center, style: shape }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.text("label", label, text)
+    }
+}
+
+/// A page's row at the foot of the sidebar: an icon in the accent, then its
+/// name. The page that is showing is filled with the accent.
+priv fn nav(mut v: ui.View<Msg>, k: app.themes.Theme, key: str, symbol: str, label: str, chosen: bool, move msg: Msg) {
+    let t = palette(k)
+    let shape = v.style(ui.Style {
+        radius: 10.0, corners: .Squircle
+        bg: .Some(if chosen { t.accent } else { t.border })
+        hover_bg: if chosen { .None } else { .Some(ui.Color.from_rgb(k.text, 0.18)) }
+        border_w: 1.0, border: .Some(t.border)
+        pressed_opacity: .Some(0.7)
+        animate: true
+    })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(if chosen { t.bg } else { t.text }) })
+    let mark = v.style(ui.Style { color: .Some(if chosen { t.bg } else { t.accent }) })
+    v.row(key, ui.Box { h: .Fixed(32.0), align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: shape }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "icon", symbol, 13.0, mark)
+        v.text("label", label, text)
+    }
+}

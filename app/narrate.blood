@@ -1,0 +1,54 @@
+/// Narration: speaking a whole script, one chunk at a time, and joining the results.
+namespace app
+
+/// Longest chunk handed to Kokoro, in bytes of text.
+pub const CHUNK_BYTES: u64 = 300
+/// Caramel-2 makes more mistakes on long text, so its chunks are shorter.
+pub const CARAMEL_CHUNK_BYTES: u64 = 200
+
+/// The longest chunk the engine behind `voice` should be given.
+pub fn chunk_bytes(voice: str) -> u64 {
+    if voices.is_caramel(voice) { CARAMEL_CHUNK_BYTES } else { CHUNK_BYTES }
+}
+/// Silence placed between chunks, in milliseconds.
+pub const GAP_MS: u64 = 250
+
+/// The script had no words in it.
+@derive(Copy, Show)
+pub struct EmptyScript {}
+
+/// Speaks `text` and returns one continuous recording.
+///
+/// If `dir` is not "", each chunk is also written to that folder as it is
+/// finished: 1.wav, 2.wav and so on. After each one an empty file, 1.done,
+/// 2.done, is written. A program watching the folder (the window) reads a
+/// chunk only once its marker is there, so it never reads half a file.
+pub fn narrate(text: str, how: Delivery, dir: str) -> engine.Audio
+    needs { Speaker, std.sys.Fs }
+    fails { engine.EngineError, EmptyScript }
+{
+    let chunks = script.split(text, chunk_bytes(how.voice))
+    if chunks.is_empty() { fail EmptyScript {} }
+    let whole = engine.Audio { samples: [], sample_rate: 0, channels: 0 }
+    for i in 0..chunks.len() {
+        let piece = Speaker.speak(chunks[i], how)?
+        let name = "$dir/${i + 1}"
+        if !dir.is_empty() && !(support.save("$name.wav", wav.encode(piece)) && support.save_text("$name.done", "")) {
+            fail engine.EngineError { message: "cannot write to $dir" }
+        }
+        append(mut whole, piece)
+    }
+    whole
+}
+
+/// Adds `piece` to the end of `whole`, after a short silence if `whole` already has sound.
+/// The window uses this too, to build a recording one chunk at a time.
+pub fn append(mut whole: engine.Audio, piece: engine.Audio) {
+    if !whole.samples.is_empty() {
+        let gap = piece.sample_rate * piece.channels * GAP_MS / 1000
+        for _ in 0..gap { whole.samples.push(0.0) }
+    }
+    whole.sample_rate = piece.sample_rate
+    whole.channels = piece.channels
+    for s in piece.samples { whole.samples.push(s) }
+}

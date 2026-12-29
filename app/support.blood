@@ -1,0 +1,50 @@
+/// Where Voce keeps its files, and the few lines every file-writer needs.
+///
+/// Everything Voce saves lives in one folder, ~/Library/Application
+/// Support/Voce: the models, the history, the settings, kept recordings and
+/// voice samples. Scratch files go in the temporary folder macOS gives each user.
+namespace app.support
+
+/// The path of `name` inside Voce's folder: `path("history.jsonl")`.
+pub fn path(name: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/Library/Application Support/Voce/$name"
+}
+
+/// The path of scratch file `name` in the temporary folder.
+pub fn temp(name: str) -> str needs { std.sys.Env } {
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    if tmp.ends_with("/") { "$tmp$name" } else { "$tmp/$name" }
+}
+
+/// The folder part of a path: "/a/b/voce" gives "/a/b", and "voce" gives ".".
+pub fn folder_of(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return path[0..i].clone() }
+    }
+    "."
+}
+
+/// The path of this program, as macOS reports it. (`std.sys.Env.arg(0)` is
+/// not this: it is the first word typed after the program's name.)
+pub fn program() -> str needs { std.sys.Process } {
+    let path: Option<str> = try std.sys.Process.self_path()
+    path ?? "voce"
+}
+
+/// Writes `bytes` to `path`, making its folder first. Returns false if it could not.
+pub fn save(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    // If the folder cannot be made, the write fails too, and that is what gets reported.
+    let _: Option<()> = try std.sys.Fs.make_dir_all(folder_of(path))
+    let written: Option<()> = try std.sys.Fs.write(path, bytes)
+    written.is_some()
+}
+
+/// `save` for text.
+pub fn save_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all(folder_of(path))
+    let written: Option<()> = try std.sys.write_text(path, text)
+    written.is_some()
+}

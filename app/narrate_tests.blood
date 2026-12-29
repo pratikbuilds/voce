@@ -1,0 +1,34 @@
+namespace app
+
+test "a one-chunk script is spoken once with no gap" {
+    provide { Speaker.Fake, std.sys.MemFs } {
+        let audio = narrate("Hello.", Delivery { voice: "af_heart", speed: "1.0" }, "")?
+        assert audio.samples.len() == 6 * 240
+        assert audio.sample_rate == 24000
+    }
+}
+
+test "chunks are joined with a quarter second of silence" {
+    provide { Speaker.Fake, std.sys.MemFs } {
+        // Two sentences that cannot share one 300-byte chunk.
+        let long = "x".repeat(200)
+        let audio = narrate("${long}. ${long}.", Delivery { voice: "af_heart", speed: "1.0" }, "")?
+        let spoken = 2 * 201 * 240
+        let gap = 24000 * GAP_MS / 1000
+        assert audio.samples.len() == spoken + gap
+    }
+}
+
+test "an empty script fails instead of producing an empty file" {
+    provide { Speaker.Fake, std.sys.MemFs } {
+        let r = try { narrate("   ", Delivery { voice: "af_heart", speed: "1.0" }, "")?; true } catch { EmptyScript {} => false, engine.EngineError { .. } => true }
+        assert !r
+    }
+}
+
+test "an engine failure reaches the caller" {
+    provide { Speaker.Fake, std.sys.MemFs } {
+        let r = try { narrate("Hi.", Delivery { voice: "broken", speed: "1.0" }, "")?; "no failure" } catch { engine.EngineError { message } => message, EmptyScript {} => "empty script" }
+        assert r == "the fake engine was asked to fail"
+    }
+}

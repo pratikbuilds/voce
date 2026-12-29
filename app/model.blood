@@ -1,0 +1,31 @@
+/// Finding the model file on disk.
+namespace app
+
+pub const MODEL_FILE: str = "kokoro-82m-q8_0.gguf"
+pub const MODEL_FAMILY: str = "kokoro_tts"
+
+/// The folder where the app keeps its models: ~/Library/Application Support/Voce/models.
+pub fn models_dir() -> str needs { std.sys.Env } {
+    app.support.path("models")
+}
+
+/// The model file to use. A path the user named (`explicit`, or else the
+/// VOCE_MODEL environment variable) is used or refused, never silently replaced.
+/// Otherwise the first of these that exists: the app's models folder, then
+/// ./models in the current folder.
+pub fn find_model(explicit: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let named = if explicit.is_empty() { std.sys.Env.var("VOCE_MODEL") ?? "" } else { explicit.clone() }
+    if !named.is_empty() {
+        return if std.sys.Fs.exists(named) ?? false { .Some(named) } else { .None }
+    }
+    let candidates = ["${models_dir()}/$MODEL_FILE", "models/Kokoro-82M-GGUF/$MODEL_FILE"]
+    for path in candidates {
+        if std.sys.Fs.exists(path) ?? false { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// What to tell someone whose model file is missing.
+pub fn missing_model_help() -> str needs { std.sys.Env } {
+    "No speech model found. Run scripts/fetch-deps.sh, or download $MODEL_FILE into ${models_dir()}"
+}

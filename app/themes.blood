@@ -1,0 +1,40 @@
+/// Voce's colour themes.
+///
+/// The idea is borrowed from the Rex terminal: a theme is not a grey window
+/// with a coloured button. The whole canvas is tinted, the text is tinted to
+/// match, and one accent colour does all the pointing. Each theme here is
+/// those three colours; every other shade in the window is one of them at
+/// some strength. The colours themselves are Voce's own.
+namespace app.themes
+
+pub const COUNT: u64 = 6
+
+@derive(Copy)
+pub struct Theme {
+    /// The window's background tint. Also the lettering on anything filled with the accent.
+    canvas: u32
+    text: u32
+    /// The lit dots, the chosen voice and the main button.
+    accent: u32
+}
+
+pub fn get(i: u64) -> Theme {
+    if i == 1 { Theme { canvas: 0x100f1c, text: 0xdddaf0, accent: 0xa594ff } }
+    else if i == 2 { Theme { canvas: 0x190f15, text: 0xf0dde6, accent: 0xff8fb8 } }
+    else if i == 3 { Theme { canvas: 0x10140c, text: 0xe1e8d5, accent: 0xb5e853 } }
+    else if i == 4 { Theme { canvas: 0x0b1220, text: 0xd8e2f2, accent: 0x6fb7ff } }
+    else if i == 5 { Theme { canvas: 0x161618, text: 0xf2f2f7, accent: 0xf2f2f7 } }
+    else { Theme { canvas: 0x0a1512, text: 0xd6e8e1, accent: 0x6ee7c5 } }
+}
+
+pub fn name(i: u64) -> str {
+    if i == 1 { "Iris" } else if i == 2 { "Sakura" } else if i == 3 { "Matcha" } else if i == 4 { "Sky" } else if i == 5 { "Mono" } else { "Phosphor" }
+}
+
+/// The number of the theme called `name`, or 0 if there is none.
+pub fn named(name: str) -> u64 {
+    for i in 0..COUNT {
+        if app.themes.name(i) == name { return i }
+    }
+    0
+}

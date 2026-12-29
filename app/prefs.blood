@@ -1,0 +1,22 @@
+/// The two things Voce remembers between runs: the chosen theme, and
+/// whether the welcome screen has been seen. Each is one small file.
+namespace app.prefs
+
+/// The number of the saved theme, or 0 if none was saved.
+pub fn theme() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(app.support.path("theme"))
+    app.themes.named((text ?? "").trim())
+}
+
+/// Saves the theme by name, so adding themes later cannot change which one is meant.
+pub fn set_theme(i: u64) needs { std.sys.Env, std.sys.Fs } {
+    let _ = app.support.save_text(app.support.path("theme"), "${app.themes.name(i)}\n")
+}
+
+pub fn welcomed() -> bool needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.exists(app.support.path("welcomed")) ?? false
+}
+
+pub fn set_welcomed() needs { std.sys.Env, std.sys.Fs } {
+    let _ = app.support.save_text(app.support.path("welcomed"), "yes\n")
+}

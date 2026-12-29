@@ -1,0 +1,113 @@
+/// The script box's editing rules.
+///
+/// Blood's `ui` has a one-line text field with everything built in, and a
+/// multi-line editor that leaves every key and click to the app. So the
+/// script box is our own. This file holds the rules that need only the text:
+/// stepping over characters and words, and replacing a stretch of it.
+/// `lines.blood` holds the rules that need to know where lines wrap.
+///
+/// A place in the text is counted in bytes. Text is stored as UTF-8, where
+/// one character can take several bytes. The first byte of a character never
+/// looks like 10xxxxxx; the bytes after it always do. `left` and `right` use
+/// that to step over whole characters.
+namespace app.typing
+
+/// `text` with the bytes from `from` up to `to` replaced by `piece`. Typing,
+/// pasting, erasing and cutting are all this: erasing replaces with nothing,
+/// and typing with no selection replaces an empty stretch.
+pub fn replace(text: str, from: u64, to: u64, piece: str) -> str {
+    let b = std.num.min(to, text.len())
+    let a = std.num.min(from, b)
+    "${text[0..a]}$piece${text[b..text.len()]}"
+}
+
+/// The word around `pos`, as where it starts and ends: what a double click selects.
+pub fn word_at(text: str, pos: u64) -> (u64, u64) {
+    let start = std.num.min(pos, text.len())
+    let end = start
+    while start > 0 && !is_gap(text.byte(start - 1)) { start -= 1 }
+    while end < text.len() && !is_gap(text.byte(end)) { end += 1 }
+    (start, end)
+}
+
+/// The caret position one character before `caret`.
+pub fn left(text: str, caret: u64) -> u64 {
+    if caret == 0 { return 0 }
+    let at = std.num.min(caret, text.len()) - 1
+    while at > 0 && is_inside_character(text.byte(at)) { at -= 1 }
+    at
+}
+
+/// The caret position one character after `caret`.
+pub fn right(text: str, caret: u64) -> u64 {
+    if caret >= text.len() { return text.len() }
+    let at = caret + 1
+    while at < text.len() && is_inside_character(text.byte(at)) { at += 1 }
+    at
+}
+
+/// The start of the word before `caret`: back over any spaces, then back over letters.
+pub fn word_left(text: str, caret: u64) -> u64 {
+    let at = std.num.min(caret, text.len())
+    while at > 0 && is_gap(text.byte(at - 1)) { at -= 1 }
+    while at > 0 && !is_gap(text.byte(at - 1)) { at -= 1 }
+    at
+}
+
+/// The end of the word after `caret`: forward over any spaces, then forward over letters.
+pub fn word_right(text: str, caret: u64) -> u64 {
+    let at = std.num.min(caret, text.len())
+    while at < text.len() && is_gap(text.byte(at)) { at += 1 }
+    while at < text.len() && !is_gap(text.byte(at)) { at += 1 }
+    at
+}
+
+/// The start of the paragraph `caret` is in: just after the line break before it.
+pub fn line_start(text: str, caret: u64) -> u64 {
+    let at = std.num.min(caret, text.len())
+    while at > 0 && text.byte(at - 1) != '\n' { at -= 1 }
+    at
+}
+
+/// The end of the paragraph `caret` is in: just before the next line break.
+pub fn line_end(text: str, caret: u64) -> u64 {
+    let at = std.num.min(caret, text.len())
+    while at < text.len() && text.byte(at) != '\n' { at += 1 }
+    at
+}
+
+priv fn is_gap(b: u8) -> bool {
+    b == ' ' || b == '\n' || b == '\t'
+}
+
+/// A way the caret can move.
+@derive(Copy, Eq)
+pub enum Motion {
+    Left
+    Right
+    WordLeft
+    WordRight
+    LineStart
+    LineEnd
+    Start
+    End
+}
+
+/// Where the caret lands when it makes `motion` from `caret`.
+pub fn go(text: str, caret: u64, motion: Motion) -> u64 {
+    match motion {
+        .Left => left(text, caret)
+        .Right => right(text, caret)
+        .WordLeft => word_left(text, caret)
+        .WordRight => word_right(text, caret)
+        .LineStart => line_start(text, caret)
+        .LineEnd => line_end(text, caret)
+        .Start => 0
+        .End => text.len()
+    }
+}
+
+/// True for the second and later bytes of a character: the ones shaped 10xxxxxx.
+priv fn is_inside_character(b: u8) -> bool {
+    b >= 0x80u8 && b < 0xC0u8
+}
