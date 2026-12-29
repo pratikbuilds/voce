@@ -1,9 +1,42 @@
-# Voce
+<p align="center">
+  <img src="assets/icon-256.png" width="128" alt="The Voce icon: a waveform made of dots">
+</p>
 
-Local text to speech for macOS, written in [Blood](https://github.com/anomalyco/blood).
-Type or paste a script, pick a voice, and get a WAV or M4A file. Nothing leaves your Mac.
+<h1 align="center">Voce</h1>
 
-![The Voce window: a list of voices, a dotted waveform with a playhead, and the script](assets/screenshot.png)
+<p align="center">
+  Local text to speech for macOS, written in <a href="https://github.com/anomalyco/blood">Blood</a>.<br>
+  Type a script, pick a voice, get a WAV or M4A file. Nothing leaves your Mac.
+</p>
+
+<p align="center">
+  <a href="https://github.com/pratikbuilds/voce/releases/latest"><b>Download for Apple silicon</b></a>
+  ·
+  <a href="#build-it-yourself">Build it yourself</a>
+  ·
+  <a href="DECISIONS.md">Why it is built this way</a>
+</p>
+
+![The Voce window: a list of voices on the left, a dotted waveform with a playhead, and the script below it](assets/shot-sky.png)
+
+## What it does
+
+- **30 voices, two models.** 28 from Kokoro-82M, which is fast and clear, and 2 from
+  Caramel-2, which hesitates and laughs like a person.
+- **Made for voiceovers.** Long scripts are spoken in chunks and joined. Click the dotted
+  waveform to play from any point, then save as WAV or M4A.
+- **AI agents can use it.** `voce mcp` is an MCP server, so Claude Code, Cursor and others
+  can ask for a voiceover. The History page shows which agent asked for what.
+- **Private and free to run.** No account, no cloud, no cost per word.
+- **Small.** The program is 2.4 MB and draws a frame in about half a millisecond.
+
+| | | |
+|---|---|---|
+| ![The blue theme](assets/shot-sky.png) | ![The pink theme](assets/shot-sakura.png) | ![The white theme](assets/shot-mono.png) |
+
+The script box is a real editor, with selection, the clipboard, undo and redo:
+
+![A selection across two paragraphs in the script box](assets/shot-editor.png)
 
 One program, three ways to use it:
 

@@ -200,7 +200,7 @@ pub struct State {
     /// many times never leaves several chains moving the playhead at once.
     play_run: u64 = 0
     page: Page = .Script
-    /// Position in `app.themes`. 0 is Phosphor.
+    /// Position in `app.themes`. 0 is Sky.
     theme: u64 = 0
     /// The welcome screen is showing instead of everything else.
     welcome: bool = false

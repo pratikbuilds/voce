@@ -580,4 +580,6 @@ and the choice is kept in `~/Library/Application Support/Voce/theme`.
 - **The model's name in the display is a link** to its makers' page.
 - **Not done:** Developer ID signing and notarisation (needs the owner's
   Apple account), a run on a second Mac, widths for non-ASCII characters.
-
+- **Three themes, not six** (Sky, Mono, Sakura). Six was more choice than
+  the feature deserves. A saved theme that no longer exists falls back to
+  Sky, because themes are saved by name.

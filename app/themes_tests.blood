@@ -7,4 +7,6 @@ test "every theme can be found again by its name" {
 test "an unknown name gives the first theme" {
     assert named("") == 0
     assert named("Neon") == 0
+    // A theme saved by an older version that has since been removed.
+    assert named("Matcha") == 0
 }

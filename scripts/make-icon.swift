@@ -23,11 +23,11 @@ let margin: CGFloat = 100
 let plate = CGRect(x: margin, y: margin, width: CGFloat(side) - margin * 2, height: CGFloat(side) - margin * 2)
 let shape = CGPath(roundedRect: plate, cornerWidth: 185, cornerHeight: 185, transform: nil)
 
-// The plate: the Iris theme's canvas, a little lighter at the top.
+// The plate: the Sky theme's canvas, a little lighter at the top.
 ctx.saveGState()
 ctx.addPath(shape)
 ctx.clip()
-let fade = CGGradient(colorsSpace: space, colors: [color(0x221f3a), color(0x0d0c17)] as CFArray, locations: [0, 1])!
+let fade = CGGradient(colorsSpace: space, colors: [color(0x17253f), color(0x0b1220)] as CFArray, locations: [0, 1])!
 ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: plate.maxY), end: CGPoint(x: 0, y: plate.minY), options: [])
 ctx.restoreGState()
 
@@ -53,7 +53,7 @@ for column in 0..<reach.count {
         let lit = away <= reach[column]
         // Lit dots fade a little towards the tips of each column.
         let alpha: CGFloat = lit ? 1.0 - CGFloat(away) * 0.09 : 0.09
-        ctx.setFillColor(lit ? color(0xa594ff, alpha) : color(0xdddaf0, alpha))
+        ctx.setFillColor(lit ? color(0x6fb7ff, alpha) : color(0xd8e2f2, alpha))
         let x = left + CGFloat(column) * (dot + gap)
         let y = bottom + CGFloat(row) * (dot + gap)
         ctx.fillEllipse(in: CGRect(x: x, y: y, width: dot, height: dot))
