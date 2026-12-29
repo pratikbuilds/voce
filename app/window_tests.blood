@@ -36,6 +36,18 @@ test "Generate hands the script to the speaking program and takes its chunks in 
     }
 }
 
+test "a chunk left behind by an earlier job is not taken for a chunk of this one" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
+        // As if the app had been closed in the middle of a job and opened again.
+        leave_piece(1)
+        let s = State { text: "Hello.", voice: 2 }
+        let cmds = ui.Cmds.new<Msg>()
+        start(mut s, mut cmds)
+        step(mut s, mut cmds)
+        assert s.busy && s.done == 0
+    }
+}
+
 test "Generate with no text does not start a job" {
     provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
         let s = State { text: "   ", voice: 2 }

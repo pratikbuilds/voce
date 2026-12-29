@@ -159,6 +159,7 @@ priv fn draw_script(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look)
         border_w: 1.0, border: .Some(if s.focused { t.muted } else { t.border })
         animate: true
     })
+    let link = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.accent) })
     // A row of choices sits in one track, like a switch with several positions.
     let track = v.style(ui.Style { radius: 16.0, corners: .Capsule, bg: .Some(t.border), pad: ui.Insets.all(3.0) })
 
@@ -168,8 +169,15 @@ priv fn draw_script(s: State, mut v: ui.View<Msg>, k: app.themes.Theme, l: Look)
         v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("who", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
                 v.text("name", voice_name(voice), l.title)
-                let kind = "${voice_note(voice)} · ${accent_of(voice)} · ${app.install.name(model)}"
-                v.text("kind", kind.upper(), l.reading)
+                // The model's name is a link to the page of the people who made it.
+                v.row("kind", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("voice", "${voice_note(voice)} · ${accent_of(voice)} ·".upper(), l.reading)
+                    v.row("model", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        v.text("name", app.install.name(model).upper(), link)
+                        icon(mut v, "arrow", "arrow.up.right", 9.0, link)
+                    }
+                    v.on_click(.OpenModel)
+                }
             }
             v.space()
             // A lamp and a word for what the display is doing.

@@ -76,6 +76,8 @@ pub enum Msg {
     Reuse(u64)
     /// Add Voce to Claude Code by running the line on the Agents page.
     Connect
+    /// Open the page of the model that speaks the chosen voice, in the browser.
+    OpenModel
     /// The script box gained (true) or lost (false) the keyboard.
     Focus(bool)
     /// A voice row was clicked; the number is its position in `voices.ids()`.

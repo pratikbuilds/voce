@@ -571,6 +571,13 @@ and the choice is kept in `~/Library/Application Support/Voce/theme`.
 - **M4A** comes from macOS's own `afconvert`. **Old recordings** beyond the
   newest 50 are removed after each Generate.
 - **The icon** is drawn by a short Swift script, in the window's dot style.
+- **Tested in the real window** with computer use: Generate, Stop, seek,
+  pause, paste, scrolling, voice samples, History, Agents, both saves. That
+  found two bugs the tests had missed: saving M4A failed when
+  `~/Documents/Voce` did not exist yet, and a marker file left by a stopped
+  or earlier job made the next Generate take in a chunk of the old script.
+  Both are fixed, the second with a test.
+- **The model's name in the display is a link** to its makers' page.
 - **Not done:** Developer ID signing and notarisation (needs the owner's
   Apple account), a run on a second Mac, widths for non-ASCII characters.
 

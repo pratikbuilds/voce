@@ -9,7 +9,7 @@ the projects below, each under its own licence.
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | The 28 Kokoro voices | Apache 2.0 | No | No; downloaded on first run |
 | [eSpeak-ng](https://github.com/espeak-ng/espeak-ng) | Turns words into sounds for Kokoro | GPL 3.0 or later | No | Yes |
 | [pcaudiolib](https://github.com/espeak-ng/pcaudiolib) | Needed by eSpeak-ng | GPL 3.0 or later | No | Yes |
-| [Caramel-2](https://github.com/naklecha/caramel) | The two Caramel voices | Apache 2.0 | No | No; optional download |
+| [Caramel-2](https://github.com/naklecha/caramel-2) | The two Caramel voices | Apache 2.0 | No | No; optional download |
 | [Blood](https://github.com/anomalyco/blood) and its `ui` and `mcp` packages | The language and the window | See that project | No | Compiled in |
 
 ## What the GPL parts mean

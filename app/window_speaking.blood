@@ -41,8 +41,9 @@ priv fn start(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys
         return
     }
     let dir = job_dir()
-    // Markers left by the last job would look like chunks of this one.
-    for i in 0..s.total { let _: Option<()> = try std.sys.Fs.remove("$dir/${i + 1}.done") }
+    // Markers left by an earlier job, even one from before the app was last
+    // opened, would look like finished chunks of this one.
+    for i in 0..total { let _: Option<()> = try std.sys.Fs.remove("$dir/${i + 1}.done") }
     let argv = say(how)
     for part in ["--file", "$dir/script.txt", "--pieces", dir.clone(), "--out", "$dir/whole.wav"] { argv.push(part.clone()) }
     if !app.support.save_text("$dir/script.txt", s.text) || !app.background.start(SPEAK, argv) {
@@ -209,6 +210,8 @@ priv fn save(mut s: State, m4a: bool) needs { std.sys.Env, std.sys.Fs, std.sys.P
     if s.result.is_empty() { return }
     let path = next_save_path(if m4a { "m4a" } else { "wav" })
     let saved = if m4a {
+        // afconvert does not make the folder it writes into, so make it first.
+        let _: Option<()> = try std.sys.Fs.make_dir_all(app.support.folder_of(path))
         app.run_tool(["afconvert", "-f", "m4af", "-d", "aac", s.result.clone(), path.clone()]).is_some()
     } else {
         match app.wav.load(s.result) {

@@ -25,7 +25,19 @@ It has two engines, and the voice you pick decides which one speaks:
 This is an MVP and a learning project. [DECISIONS.md](DECISIONS.md) records why it is built
 the way it is.
 
-## Set up
+## Download
+
+Get `Voce.zip` from the [latest release](https://github.com/pratikbuilds/voce/releases/latest),
+unzip it and move `Voce.app` to your Applications folder. It needs macOS 15 or newer on
+Apple silicon. On first run it downloads the Kokoro model (190 MB).
+
+The app is not notarised by Apple, so macOS refuses to open it the first time. Either:
+
+- try to open it once, then go to System Settings → Privacy & Security and press
+  **Open Anyway**, or
+- run `xattr -dr com.apple.quarantine /Applications/Voce.app` once in Terminal.
+
+## Build it yourself
 
 To build it you need macOS 15 or newer on Apple silicon, Xcode Command Line Tools,
 [Blood](https://github.com/anomalyco/blood#get-started) and [Homebrew](https://brew.sh).
@@ -141,7 +153,7 @@ times slower per frame, so always measure with `--release`.
 ## Develop
 
 ```sh
-blood test          # 61 tests; none needs the model or plays sound
+blood test          # 62 tests; none needs the model or plays sound
 blood check && blood lint
 blood lint --dead   # code nothing calls
 scripts/build.sh

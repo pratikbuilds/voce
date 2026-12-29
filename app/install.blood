@@ -29,6 +29,19 @@ pub fn name(m: Model) -> str {
     }
 }
 
+/// The model that speaks `voice`.
+pub fn of(voice: str) -> Model {
+    if app.voices.is_caramel(voice) { .Caramel } else { .Kokoro }
+}
+
+/// Where the people who made the model publish it.
+pub fn link(m: Model) -> str {
+    match m {
+        .Kokoro => "https://huggingface.co/hexgrad/Kokoro-82M"
+        .Caramel => "https://github.com/naklecha/caramel-2"
+    }
+}
+
 priv fn script_name(m: Model) -> str {
     match m {
         .Kokoro => "install-kokoro.sh"

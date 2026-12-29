@@ -26,6 +26,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
                 s.page = .Script
             }
         }
+        .OpenModel => {
+            // macOS's `open` hands a web address to the default browser.
+            let _ = app.run_tool(["open", app.install.link(app.install.of(app.voices.ids()[s.voice]))])
+        }
         .Connect => {
             // A login shell, so that `claude` is found the way it is in a terminal.
             let line = app.agents.claude_command(s.binary)
@@ -117,8 +121,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Forward => skip(mut s, mut cmds, SKIP_SECONDS)
         .Save(m4a) => save(mut s, m4a)
         .Install => {
-            let caramel = app.voices.is_caramel(app.voices.ids()[s.voice])
-            let model: app.install.Model = if caramel { .Caramel } else { .Kokoro }
+            let model = app.install.of(app.voices.ids()[s.voice])
             if s.installing is .None {
                 if app.install.start(model) {
                     s.installing = .Some(model)
